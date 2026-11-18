@@ -79,7 +79,12 @@
     async function refresh() {
       const r = await fetch('/api/state');
       const s = await r.json();
-      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${s.playing ? 'PLAYING' : 'STOPPED'}`;
+      const clockLabel = s.clock_source === 'internal'
+        ? 'INT'
+        : s.clock_source === 'link'
+          ? `LINK (${s.link_peers})`
+          : `DB→LINK (${s.link_peers})`;
+      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${s.playing ? 'PLAYING' : 'STOPPED'} · ${clockLabel}`;
       document.getElementById('patName').textContent = s.pattern_name;
       document.getElementById('queuedInfo').textContent = s.queued_pattern ? `(Next: ${s.queued_pattern})` : '';
       const lines = Object.entries(s.pattern_notation).map(([k,v]) => `${k.padEnd(11)} ${v}`);

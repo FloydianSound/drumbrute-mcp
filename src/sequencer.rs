@@ -1,9 +1,20 @@
 use crate::drumbrute::{DrumMap, Pattern, PatternMode, TransitionMode};
-use crate::midi::MidiSink;
+use crate::link::LinkBridge;
+use crate::midi::{MidiClockMsg, MidiClockTracker, MidiSink};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockSource {
+    #[default]
+    Internal,
+    Link,
+    Drumbrute,
+}
 
 #[derive(Debug, Clone)]
 pub struct QueuedTransition {
@@ -27,6 +38,9 @@ pub struct SequencerSnapshot {
     pub queued_transition: Option<TransitionMode>,
     pub muted_voices: Vec<String>,
     pub midi_port: String,
+    pub clock_source: ClockSource,
+    pub link_peers: u64,
+    pub midi_in_port: Option<String>,
 }
 
 pub struct SequencerState {
@@ -60,7 +74,13 @@ impl SequencerState {
         }
     }
 
-    pub fn snapshot(&self, midi_port: &str) -> SequencerSnapshot {
+    pub fn snapshot(
+        &self,
+        midi_port: &str,
+        clock_source: ClockSource,
+        link_peers: u64,
+        midi_in_port: Option<&str>,
+    ) -> SequencerSnapshot {
         let mut muted_voices: Vec<String> = self.muted.iter().cloned().collect();
         muted_voices.sort();
         SequencerSnapshot {
@@ -76,6 +96,9 @@ impl SequencerState {
             queued_transition: self.queued.as_ref().map(|q| q.mode),
             muted_voices,
             midi_port: midi_port.to_string(),
+            clock_source,
+            link_peers,
+            midi_in_port: midi_in_port.map(str::to_string),
         }
     }
 
@@ -198,19 +221,52 @@ pub struct SequencerHandle {
     pub state: Arc<Mutex<SequencerState>>,
     pub sink: Arc<dyn MidiSink>,
     pub send_clock: bool,
+    pub clock_source: ClockSource,
+    pub link: Option<Arc<LinkBridge>>,
+    pub midi_in_port: Option<String>,
 }
 
 impl SequencerHandle {
+    #[cfg(test)]
     pub fn new(bpm: f64, drum_map: DrumMap, sink: Arc<dyn MidiSink>, send_clock: bool) -> Self {
+        Self::with_clock(
+            bpm,
+            drum_map,
+            sink,
+            send_clock,
+            ClockSource::Internal,
+            None,
+            None,
+        )
+    }
+
+    pub fn with_clock(
+        bpm: f64,
+        drum_map: DrumMap,
+        sink: Arc<dyn MidiSink>,
+        send_clock: bool,
+        clock_source: ClockSource,
+        link: Option<Arc<LinkBridge>>,
+        midi_in_port: Option<String>,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(SequencerState::new(bpm, drum_map))),
             sink,
             send_clock,
+            clock_source,
+            link,
+            midi_in_port,
         }
     }
 
     pub fn snapshot(&self) -> SequencerSnapshot {
-        self.state.lock().unwrap().snapshot(self.sink.port_name())
+        let peers = self.link.as_ref().map(|l| l.peers()).unwrap_or(0);
+        self.state.lock().unwrap().snapshot(
+            self.sink.port_name(),
+            self.clock_source,
+            peers,
+            self.midi_in_port.as_deref(),
+        )
     }
 
     pub fn play(&self) {
@@ -219,7 +275,7 @@ impl SequencerHandle {
             st.playing = true;
             st.step_index = 0;
             st.bar_count = 0;
-            if self.send_clock {
+            if self.send_clock && self.clock_source == ClockSource::Internal {
                 self.sink.send_start();
             }
         }
@@ -237,9 +293,17 @@ impl SequencerHandle {
     }
 
     pub fn set_bpm(&self, bpm: f64) -> f64 {
-        let mut st = self.state.lock().unwrap();
-        st.bpm = bpm.clamp(40.0, 240.0);
-        st.bpm
+        let clamped = bpm.clamp(40.0, 240.0);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.bpm = clamped;
+        }
+        if self.clock_source == ClockSource::Link
+            && let Some(link) = &self.link
+        {
+            link.set_tempo(clamped);
+        }
+        clamped
     }
 
     pub fn nudge_ms(&self, delta_ms: i64) {
@@ -247,58 +311,229 @@ impl SequencerHandle {
         st.pending_nudge_ms = (st.pending_nudge_ms + delta_ms).clamp(-250, 250);
     }
 
-    /// Spawn the real-time sequencer background thread.
-    pub fn spawn_loop(&self) -> std::thread::JoinHandle<()> {
+    /// Spawn the real-time sequencer background thread for the configured clock source.
+    pub fn spawn_loop(
+        &self,
+        clock_rx: Option<mpsc::Receiver<MidiClockMsg>>,
+    ) -> std::thread::JoinHandle<()> {
         let handle = self.clone();
-        std::thread::spawn(move || {
-            let mut next_tick = Instant::now();
-            let mut sub_tick: u8 = 0; // 6 MIDI clock pulses per 16th note (24 PPQN)
-            loop {
-                let (playing, bpm, nudge_ms) = {
-                    let mut st = handle.state.lock().unwrap();
-                    let nudge = std::mem::take(&mut st.pending_nudge_ms);
-                    (st.playing, st.bpm, nudge)
-                };
-
-                // 24 PPQN pulse duration = 60 / (bpm * 24) seconds
-                let pulse_secs = 60.0 / (bpm * 24.0);
-                let pulse_dur = Duration::from_secs_f64(pulse_secs);
-
-                if playing {
-                    if handle.send_clock {
-                        handle.sink.send_clock();
-                    }
-                    if sub_tick == 0 {
-                        let mut st = handle.state.lock().unwrap();
-                        st.tick_step(handle.sink.as_ref());
-                    } else if sub_tick == 3 {
-                        let mut st = handle.state.lock().unwrap();
-                        st.flush_note_offs(handle.sink.as_ref());
-                    }
-                    sub_tick = (sub_tick + 1) % 6;
+        std::thread::spawn(move || match handle.clock_source {
+            ClockSource::Internal => run_internal_loop(&handle),
+            ClockSource::Link => {
+                if let Some(link) = handle.link.clone() {
+                    run_link_loop(&handle, &link);
                 } else {
-                    sub_tick = 0;
-                    next_tick = Instant::now();
+                    run_internal_loop(&handle);
                 }
-
-                if nudge_ms > 0 {
-                    next_tick += Duration::from_millis(nudge_ms as u64);
-                } else if nudge_ms < 0 {
-                    next_tick = next_tick
-                        .checked_sub(Duration::from_millis((-nudge_ms) as u64))
-                        .unwrap_or_else(Instant::now);
-                }
-
-                next_tick += pulse_dur;
-                let now = Instant::now();
-                if next_tick > now {
-                    std::thread::sleep(next_tick - now);
-                } else if now.duration_since(next_tick) > Duration::from_millis(200) {
-                    // Recover cleanly from sleep/pause spikes without burst-catching up.
-                    next_tick = now;
+            }
+            ClockSource::Drumbrute => {
+                if let Some(rx) = clock_rx {
+                    run_drumbrute_loop(&handle, handle.link.as_deref(), rx);
+                } else {
+                    run_internal_loop(&handle);
                 }
             }
         })
+    }
+}
+
+fn run_internal_loop(handle: &SequencerHandle) {
+    let mut next_tick = Instant::now();
+    let mut sub_tick: u8 = 0; // 6 MIDI clock pulses per 16th note (24 PPQN)
+    loop {
+        let (playing, bpm, nudge_ms) = {
+            let mut st = handle.state.lock().unwrap();
+            let nudge = std::mem::take(&mut st.pending_nudge_ms);
+            (st.playing, st.bpm, nudge)
+        };
+
+        let pulse_secs = 60.0 / (bpm * 24.0);
+        let pulse_dur = Duration::from_secs_f64(pulse_secs);
+
+        if playing {
+            if handle.send_clock {
+                handle.sink.send_clock();
+            }
+            if sub_tick == 0 {
+                let mut st = handle.state.lock().unwrap();
+                st.tick_step(handle.sink.as_ref());
+            } else if sub_tick == 3 {
+                let mut st = handle.state.lock().unwrap();
+                st.flush_note_offs(handle.sink.as_ref());
+            }
+            sub_tick = (sub_tick + 1) % 6;
+        } else {
+            sub_tick = 0;
+            next_tick = Instant::now();
+        }
+
+        if nudge_ms > 0 {
+            next_tick += Duration::from_millis(nudge_ms as u64);
+        } else if nudge_ms < 0 {
+            next_tick = next_tick
+                .checked_sub(Duration::from_millis((-nudge_ms) as u64))
+                .unwrap_or_else(Instant::now);
+        }
+
+        next_tick += pulse_dur;
+        let now = Instant::now();
+        if next_tick > now {
+            std::thread::sleep(next_tick - now);
+        } else if now.duration_since(next_tick) > Duration::from_millis(200) {
+            next_tick = now;
+        }
+    }
+}
+
+fn run_link_loop(handle: &SequencerHandle, link: &LinkBridge) {
+    let mut was_playing = false;
+    let mut next_pulse_index: i64 = 0;
+    let mut nudge_offset_us: i64 = 0;
+
+    loop {
+        let (playing, nudge_ms) = {
+            let mut st = handle.state.lock().unwrap();
+            let nudge = std::mem::take(&mut st.pending_nudge_ms);
+            (st.playing, nudge)
+        };
+        nudge_offset_us = (nudge_offset_us + nudge_ms * 1000).clamp(-250_000, 250_000);
+
+        if !playing {
+            was_playing = false;
+            let tempo = link.tempo();
+            handle.state.lock().unwrap().bpm = tempo.clamp(40.0, 240.0);
+            std::thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+
+        let now_micros = link.clock_micros();
+        if !was_playing {
+            was_playing = true;
+            let (beat, tempo) = link.beat_and_tempo(now_micros);
+            let next_step = (beat * 4.0).ceil() as i64;
+            next_pulse_index = next_step * 6;
+            {
+                let mut st = handle.state.lock().unwrap();
+                let steps = st.current.steps.max(16) as i64;
+                st.step_index = next_step.rem_euclid(steps) as usize;
+                st.bpm = tempo.clamp(40.0, 240.0);
+            }
+            if handle.send_clock {
+                handle.sink.send_start();
+            }
+        }
+
+        let target_beat = next_pulse_index as f64 / 24.0;
+        let target_micros = link.time_at_beat(target_beat) + nudge_offset_us;
+        let now_micros = link.clock_micros();
+
+        if target_micros > now_micros {
+            let wait_us = (target_micros - now_micros).min(15_000) as u64;
+            std::thread::sleep(Duration::from_micros(wait_us));
+            continue;
+        }
+
+        if now_micros - target_micros > 200_000 {
+            let (beat, _) = link.beat_and_tempo(now_micros);
+            next_pulse_index = ((beat * 4.0).ceil() as i64) * 6;
+            continue;
+        }
+
+        if handle.send_clock {
+            handle.sink.send_clock();
+        }
+
+        let sub = next_pulse_index.rem_euclid(6);
+        if sub == 0 {
+            let (_, tempo) = link.beat_and_tempo(now_micros);
+            let mut st = handle.state.lock().unwrap();
+            st.bpm = tempo.clamp(40.0, 240.0);
+            st.tick_step(handle.sink.as_ref());
+        } else if sub == 3 {
+            let mut st = handle.state.lock().unwrap();
+            st.flush_note_offs(handle.sink.as_ref());
+        }
+
+        next_pulse_index += 1;
+    }
+}
+
+/// Process a single incoming hardware MIDI clock/transport message in DrumBrute-master mode.
+/// Returns `Some(bpm)` when a fresh smoothed BPM estimate is computed.
+pub fn apply_drumbrute_clock_msg(
+    st: &mut SequencerState,
+    sink: &dyn MidiSink,
+    tracker: &mut MidiClockTracker,
+    sub_tick: &mut u8,
+    msg: MidiClockMsg,
+) -> Option<f64> {
+    match msg {
+        MidiClockMsg::Start => {
+            *sub_tick = 0;
+            st.playing = true;
+            st.step_index = 0;
+            st.bar_count = 0;
+            None
+        }
+        MidiClockMsg::Continue => {
+            st.playing = true;
+            None
+        }
+        MidiClockMsg::Stop => {
+            *sub_tick = 0;
+            st.playing = false;
+            st.flush_note_offs(sink);
+            None
+        }
+        MidiClockMsg::Pulse(ts) => {
+            let new_bpm = tracker.on_pulse(ts);
+            if let Some(bpm) = new_bpm {
+                st.bpm = bpm;
+            }
+            if st.playing {
+                if *sub_tick == 0 {
+                    st.tick_step(sink);
+                } else if *sub_tick == 3 {
+                    st.flush_note_offs(sink);
+                }
+                *sub_tick = (*sub_tick + 1) % 6;
+            }
+            new_bpm
+        }
+    }
+}
+
+fn run_drumbrute_loop(
+    handle: &SequencerHandle,
+    link: Option<&LinkBridge>,
+    rx: mpsc::Receiver<MidiClockMsg>,
+) {
+    let mut tracker = MidiClockTracker::default();
+    let mut sub_tick: u8 = 0;
+    let mut last_link_push = Instant::now() - Duration::from_secs(1);
+    let mut last_pushed_bpm = 0.0_f64;
+
+    loop {
+        let msg = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(m) => m,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        let new_bpm = {
+            let mut st = handle.state.lock().unwrap();
+            apply_drumbrute_clock_msg(&mut st, handle.sink.as_ref(), &mut tracker, &mut sub_tick, msg)
+        };
+
+        if let (Some(bpm), Some(link)) = (new_bpm, link) {
+            let elapsed = last_link_push.elapsed();
+            let delta = (bpm - last_pushed_bpm).abs();
+            if elapsed >= Duration::from_millis(45) && (delta >= 0.05 || elapsed >= Duration::from_millis(250)) {
+                link.set_tempo(bpm);
+                last_pushed_bpm = bpm;
+                last_link_push = Instant::now();
+            }
+        }
     }
 }
 
@@ -358,5 +593,37 @@ mod tests {
         // Bar 2 (step 16) lands target.
         st.tick_step(&sink);
         assert_eq!(st.current.name, "drop_beat");
+    }
+
+    #[test]
+    fn drumbrute_clock_msg_drives_steps_and_bpm() {
+        let sink = DryRunMidiSink::new(false);
+        let mut st = SequencerState::new(120.0, DrumMap::default());
+        let mut tracker = MidiClockTracker::default();
+        let mut sub_tick = 0_u8;
+
+        apply_drumbrute_clock_msg(&mut st, &sink, &mut tracker, &mut sub_tick, MidiClockMsg::Start);
+        assert!(st.playing);
+
+        let mut t = Instant::now();
+        // 135 BPM at 24 PPQN.
+        let pulse_us = 60_000_000.0 / (135.0 * 24.0);
+        for _ in 0..12 {
+            apply_drumbrute_clock_msg(
+                &mut st,
+                &sink,
+                &mut tracker,
+                &mut sub_tick,
+                MidiClockMsg::Pulse(t),
+            );
+            t += Duration::from_secs_f64(pulse_us / 1_000_000.0);
+        }
+
+        // 12 pulses = 2 16th-note steps (step 0 and step 1 fired, step_index now 2).
+        assert_eq!(st.step_index, 2);
+        assert!((st.bpm - 135.0).abs() < 0.2, "bpm={}", st.bpm);
+
+        apply_drumbrute_clock_msg(&mut st, &sink, &mut tracker, &mut sub_tick, MidiClockMsg::Stop);
+        assert!(!st.playing);
     }
 }

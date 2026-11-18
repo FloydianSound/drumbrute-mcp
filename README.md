@@ -14,8 +14,11 @@ Open `http://127.0.0.1:8765/` in a browser for the DJ Web UI, or send MCP JSON-R
 ## Command & Flag Index
 
 Run `drumbrute-mcp --help` for full parser-driven options:
-- `--list-ports` — List detected USB/DIN MIDI output ports and exit.
-- `--midi-port <NAME>` — Connect to a MIDI port matching `<NAME>` (default: auto-match `DrumBrute`).
+- `--list-ports` — List detected USB/DIN MIDI output and input ports and exit.
+- `--midi-port <NAME>` — Connect to a MIDI output port matching `<NAME>` (default: auto-match `DrumBrute`).
+- `--midi-in-port <NAME>` — MIDI input port for `--clock-source drumbrute` (default: `--midi-port` or `DrumBrute`).
+- `--clock-source <internal|link|drumbrute>` — Clock master: `internal` timer (default), `link` (Ableton Link / Traktor Pro 4), or `drumbrute` (hardware Tempo knob drives AI sequencer + pushes BPM to Ableton Link).
+- `--send-clock` — Send MIDI Clock (`0xF8`) and Start/Stop out to DrumBrute (ignored in `drumbrute` clock mode to prevent clock loops).
 - `--dry-run` — Simulate MIDI output without hardware connected.
 - `--bpm <BPM>` — Initial tempo (`40.0`–`240.0`, default `128.0`).
 - `--autostart` — Begin playback immediately on launch.
@@ -24,6 +27,13 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 - `--llm-model <MODEL>` — Model name passed to `--llm-url`.
 - `--drum-map <PATH>` — Optional JSON file overriding default DrumBrute MIDI channel/note numbers.
 - `--mcp-stdio` — Run MCP JSON-RPC 2.0 over stdin/stdout for desktop MCP clients.
+
+## Ableton Link & Hardware Clock Modes
+
+- **DrumBrute Tempo Knob → AI Sequencer + Ableton Link (`--clock-source drumbrute`)**:
+  Set DrumBrute **Sync** to **Internal**. Turning the DrumBrute's Rate/Tempo knob (`0xF8`) locks the AI sequencer and pushes smoothed BPM into Ableton Link for Traktor Pro 4 / Resolume.
+- **Traktor Pro 4 / Ableton Link → AI Sequencer + DrumBrute (`--clock-source link --send-clock`)**:
+  Set DrumBrute **Sync** to **USB**. `drumbrute-mcp` locks to Link's BPM and 4-beat bar phase, and forwards `0xF8` clock to the DrumBrute.
 
 ## MCP Tools
 
