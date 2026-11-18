@@ -32,6 +32,7 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 
 - [Clock Modes & Ableton Link Sync](docs/clock-and-link.md) — `internal` / `link` / `drumbrute` clock modes, hardware Sync settings, and jitter smoothing.
 - [DrumBrute MIDI Map, Pattern Notation & MCP API](docs/midi-and-mcp.md) — 17-voice note map, `X/x/o/.` step notation, transitions, HTTP endpoints, and MCP JSON-RPC 2.0 tools.
+- [Hardware & MIDI Mapping Capability Reference](docs/hardware-midi-map.md) — What DrumBrute controls emit MIDI, MCC-gated controls, analog-only pots to skip, and current `MidirInput` coverage.
 
 ## Ableton Link & Hardware Clock Modes
 
