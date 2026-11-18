@@ -33,6 +33,7 @@
     <div class="row">
       <button id="playBtn" class="primary" onclick="ctrl({action:'play'})">▶ Play</button>
       <button onclick="ctrl({action:'stop'})">■ Stop</button>
+      <button id="recBtn" onclick="ctrl({action:'toggle_rec'})">● Rec</button>
       <button onclick="ctrl({action:'revert'})">↩ Revert</button>
       <button onclick="ctrl({action:'nudge_ms', delta_ms:-10})">-10ms</button>
       <button onclick="ctrl({action:'nudge_ms', delta_ms:10})">+10ms</button>
@@ -84,7 +85,11 @@
         : s.clock_source === 'link'
           ? `LINK (${s.link_peers})`
           : `DB→LINK (${s.link_peers})`;
-      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${s.playing ? 'PLAYING' : 'STOPPED'} · ${clockLabel}`;
+      const recLabel = s.recording ? ' · REC' : '';
+      const rollLabel = s.roller_division ? ` · ROLL:${s.roller_division}` : '';
+      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${s.playing ? 'PLAYING' : 'STOPPED'} · ${clockLabel}${recLabel}${rollLabel}`;
+      const recBtn = document.getElementById('recBtn');
+      recBtn.className = s.recording ? 'primary' : '';
       document.getElementById('patName').textContent = s.pattern_name;
       document.getElementById('queuedInfo').textContent = s.queued_pattern ? `(Next: ${s.queued_pattern})` : '';
       const lines = Object.entries(s.pattern_notation).map(([k,v]) => `${k.padEnd(11)} ${v}`);

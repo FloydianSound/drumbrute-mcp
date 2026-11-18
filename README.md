@@ -16,7 +16,7 @@ Open `http://127.0.0.1:8765/` in a browser for the DJ Web UI, or send MCP JSON-R
 Run `drumbrute-mcp --help` for full parser-driven options:
 - `--list-ports` — List detected USB/DIN MIDI output and input ports and exit.
 - `--midi-port <NAME>` — Connect to a MIDI output port matching `<NAME>` (default: auto-match `DrumBrute`).
-- `--midi-in-port <NAME>` — MIDI input port for `--clock-source drumbrute` (default: `--midi-port` or `DrumBrute`).
+- `--midi-in-port <NAME>` — MIDI input port for hardware controls & `--clock-source drumbrute` (default: `--midi-port` or `DrumBrute`).
 - `--clock-source <internal|link|drumbrute>` — Clock master: `internal` timer (default), `link` (Ableton Link / Traktor Pro 4), or `drumbrute` (hardware Tempo knob drives AI sequencer + pushes BPM to Ableton Link).
 - `--send-clock` — Send MIDI Clock (`0xF8`) and Start/Stop out to DrumBrute (ignored in `drumbrute` clock mode to prevent clock loops).
 - `--dry-run` — Simulate MIDI output without hardware connected.
@@ -37,9 +37,11 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 ## Ableton Link & Hardware Clock Modes
 
 - **DrumBrute Tempo Knob → AI Sequencer + Ableton Link (`--clock-source drumbrute`)**:
-  Set DrumBrute **Sync** to **Internal**. Turning the DrumBrute's Rate/Tempo knob (`0xF8`) locks the AI sequencer and pushes smoothed BPM into Ableton Link for Traktor Pro 4 / Resolume.
+  Set DrumBrute **Sync** to **Internal**. Turning the DrumBrute's Rate/Tempo knob (`0xF8`) and pressing physical **Play/Stop** locks the AI sequencer and pushes smoothed BPM + Start/Stop into Ableton Link for Traktor Pro 4 / Resolume.
 - **Traktor Pro 4 / Ableton Link → AI Sequencer + DrumBrute (`--clock-source link --send-clock`)**:
-  Set DrumBrute **Sync** to **USB**. `drumbrute-mcp` locks to Link's BPM and 4-beat bar phase, and forwards `0xF8` clock to the DrumBrute.
+  Set DrumBrute **Sync** to **USB**. `drumbrute-mcp` joins Link with Start/Stop sync enabled, snaps to Link's 4-beat bar phase, and forwards `0xF8`/`0xFA`/`0xFC` to the DrumBrute (and responds to DrumBrute `Transports = Both` Play/Stop CCs `54`/`51` & MMC).
+- **Hardware Performance Inputs (Active in All Clock Modes):**
+  Pressing **● Record** (`MMC 06 06`/`06 07`) arms live half-step quantized 17-voice pad overdubbing (`36–52`), and swiping the **Roller** strip (`CC 9`, when enabled in SysEx Controls) triggers live quantized stutters (`1/4`–`1/32`).
 
 ## MCP Tools
 

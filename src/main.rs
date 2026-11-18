@@ -8,7 +8,7 @@ mod web;
 use clap::Parser;
 use drumbrute::DrumMap;
 use link::LinkBridge;
-use midi::{DryRunMidiSink, MidiClockMsg, MidiSink, MidirInput, MidirSink};
+use midi::{DryRunMidiSink, MidiInputMsg, MidiSink, MidirInput, MidirSink};
 use sequencer::{ClockSource, SequencerHandle};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -29,7 +29,7 @@ struct Cli {
     #[arg(long, env = "DRUMBRUTE_MIDI_PORT")]
     midi_port: Option<String>,
 
-    /// Substring of the MIDI input port for --clock-source drumbrute (default: --midi-port or 'DrumBrute')
+    /// Substring of the MIDI input port for hardware controls & --clock-source drumbrute (default: --midi-port or 'DrumBrute')
     #[arg(long, env = "DRUMBRUTE_MIDI_IN_PORT")]
     midi_in_port: Option<String>,
 
@@ -132,18 +132,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
-    let (_midi_in_guard, midi_in_name, clock_rx) = if cli.clock_source == ClockSource::Drumbrute {
-        let (tx, rx) = mpsc::channel::<MidiClockMsg>();
-        if cli.dry_run {
+    let (_midi_in_guard, midi_in_name, input_rx) = if cli.dry_run {
+        if cli.clock_source == ClockSource::Drumbrute {
+            let (_tx, rx) = mpsc::channel::<MidiInputMsg>();
             (None, Some("dry-run-in".to_string()), Some(rx))
         } else {
-            let filter = cli.midi_in_port.as_deref().or(cli.midi_port.as_deref());
-            let input = MidirInput::connect(filter, tx)?;
-            let name = input.port_name().to_string();
-            (Some(input), Some(name), Some(rx))
+            (None, None, None)
         }
     } else {
-        (None, None, None)
+        let (tx, rx) = mpsc::channel::<MidiInputMsg>();
+        let filter = cli.midi_in_port.as_deref().or(cli.midi_port.as_deref());
+        match MidirInput::connect(filter, tx) {
+            Ok(input) => {
+                let name = input.port_name().to_string();
+                (Some(input), Some(name), Some(rx))
+            }
+            Err(e) if cli.clock_source == ClockSource::Drumbrute => return Err(e.into()),
+            Err(e) => {
+                eprintln!("Note: DrumBrute MIDI input listener inactive ({e}).");
+                (None, None, None)
+            }
+        }
     };
 
     let seq = SequencerHandle::with_clock(
@@ -155,7 +164,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         link,
         midi_in_name,
     );
-    let _seq_thread = seq.spawn_loop(clock_rx);
+    let _seq_thread = seq.spawn_loop(input_rx);
 
     if cli.autostart {
         seq.play();
@@ -181,7 +190,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("  HTTP MCP endpoint: http://{}/mcp", cli.listen);
     eprintln!("  MIDI out port    : {}", snap.midi_port);
     if let Some(in_port) = &snap.midi_in_port {
-        eprintln!("  MIDI in port     : {in_port} (Set DrumBrute Sync=Internal)");
+        let note = if snap.clock_source == ClockSource::Drumbrute {
+            " (Set DrumBrute Sync=Internal)"
+        } else {
+            " (Pads / Roller CC 9 / MMC Record)"
+        };
+        eprintln!("  MIDI in port     : {in_port}{note}");
     }
     eprintln!("  Clock source     : {:?}", snap.clock_source);
     eprintln!("  LLM endpoint     : {} ({})", cli.llm_url, cli.llm_model);

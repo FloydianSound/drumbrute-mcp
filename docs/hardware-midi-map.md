@@ -51,16 +51,21 @@ You do **not** need to sweep or press these during capture—they are 100% analo
 
 ---
 
-## 5. Current `drumbrute-mcp` Input Coverage (`src/midi.rs`)
+## 5. Current `drumbrute-mcp` Input Coverage (`src/midi.rs`, `src/sequencer.rs`)
 
-Right now, `MidirInput::connect` in `src/midi.rs` **only** parses MIDI Real-Time timing/transport bytes:
+`MidirInput::connect` (via `parse_midi_input`) runs across all `--clock-source` modes (`internal`, `link`, `drumbrute`) and wires:
 
-- `0xF8` (Clock Pulse)
-- `0xFA` (Start)
-- `0xFB` (Continue)
-- `0xFC` (Stop)
+- **Clock (`--clock-source drumbrute` only):** `0xF8` (Pulse), `0xFA` (Start), `0xFB` (Continue), `0xFC` (Stop).
+- **Transport (`0xFA`/`0xFC`, MMC `06 01`/`06 02`/`06 06`/`06 07`, & Ch 1 `CC 54`/`CC 51` with `0x4160 = Both`):** Drives `recording` arm state in all modes and triggers clean Start/Stop global Ableton Link transport (and `--send-clock` `0xFA`/`0xFC` in `internal`/`link` modes).
+- **17-Voice Pad Overdub (`NoteOn` on Ch 10 / `DrumMap` notes):** When `recording` is armed, quantizes pad hits (`1..=127` velocity → `o`/`x`/`X`) directly onto the active step (`sub_tick <= 2` snaps to current step; `>= 3` anticipates next step).
+- **Roller / Looper Touch Strip (`CC 9` on Ch 10):** Triggers sub-tick quantized live stutters (`25` = `1/4`, `50` = `1/8`, `75` = `1/16`, `100` = `1/32`) repeating captured step hits until released (`0`).
 
-All **Notes (`0x80`/`0x90`)**, **Control Changes (`0xB0`)**, **Program Changes (`0xC0`)**, **Aftertouch (`0xA0`/`0xD0`)**, and **SysEx / MMC (`0xF0 ... 0xF7`)** incoming from the DrumBrute are currently ignored until wired into `SequencerHandle`.
+- **Hardware Pattern Isolation When Recording:**
+  - Lit vs. unlit `Step 1–16` LEDs after pressing **`Bank`**, **`Ptrn`**, or **`Song`** show saved vs. empty slots.
+  - Clear one slot with **`Erase`** → **`Ptrn`/`Bank`/`Song`** → tap **`Step`**.
+  - Set **`Sequencer sends MIDI notes` (`0x4117`) = `Off`** in **SysEx Controls** (keeping **`Pads send MIDI notes` (`0x4121`) = `USB & MIDI`**) so playing a non-empty hardware pattern never records hardware steps into `drumbrute-mcp` when `● Record` is armed.
+
+Aftertouch/Pressure (`0xA0`/`0xD0`) and incoming Program Changes (`0xC0`) remain unmapped.
 
 ---
 
@@ -111,9 +116,9 @@ Captured directly from the connected unit on **MIDI Channel 10** (`0`-indexed `9
   - `0x4117` / `0x4121`: Sequencer sends MIDI (`0x01` = USB & MIDI), Pads send MIDI (`0x01` = USB & MIDI)
   - `0x4120`: Accent Velocity Threshold (`0x6E` = `110`)
   - `0x4122` / `0x4123` / `0x4124`: Metronome (`1/4`), Pause mode (`From current`), Next bank (`Then pattern`)
-  - `0x4153` / `0x412b` / `0x4125`: Roller Mode (`0x00` = Looper), Roller MIDI Send (`0x01` = **On**, toggled from `Off` via `sysex-controls`), Roller CC (`0x09` = **CC 9**)
+  - `0x4153` / `0x412b` / `0x4125`: Roller Mode (`0x00` = Looper), Roller MIDI Send (enable `0x01` in `sysex-controls` for `CC 9`), Roller CC (`0x09` = **CC 9**)
   - `0x4150` / `0x4151` / `0x4152`: Vegas Mode (`Off`), Step Repeat Randomizer (`Off`), Step Repeat Probability (`0x64` = `100%`)
-  - `0x4160`: Transport Mode (`0x02` = **MMC**; `0` Off, `1` MIDI, `2` MMC, `3` Both)
+  - `0x4160`: Transport Mode (updated to `0x03` = **Both**; `0` Off, `1` MIDI, `2` MMC, `3` Both)
   - `0x4161`/`0x4164`, `0x4162`/`0x4165`, `0x4163`/`0x4166`: Stop (`Ch 1, CC 51`), Rec (`Ch 1, CC 50`), Play (`Ch 1, CC 54`)
 - **Linux Tooling:** [`soyersoyer/sysex-controls`](https://github.com/soyersoyer/sysex-controls) (installed locally to `~/.local/bin/sysex-controls`, also supports Akai MPK/MPD controllers; does not manage pattern banks or firmware updates).
 
