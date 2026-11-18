@@ -37,9 +37,11 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 ## Ableton Link & Hardware Clock Modes
 
 - **DrumBrute Tempo Knob → AI Sequencer + Ableton Link (`--clock-source drumbrute`)**:
-  Set DrumBrute **Sync** to **Internal**. Turning the DrumBrute's Rate/Tempo knob (`0xF8`) locks the AI sequencer and pushes smoothed BPM into Ableton Link for Traktor Pro 4 / Resolume.
+  Set DrumBrute **Sync** to **Internal**. Turning the DrumBrute's Rate/Tempo knob (`0xF8`) and pressing physical **Play/Stop** locks the AI sequencer and pushes smoothed BPM + Start/Stop into Ableton Link for Traktor Pro 4 / Resolume.
 - **Traktor Pro 4 / Ableton Link → AI Sequencer + DrumBrute (`--clock-source link --send-clock`)**:
-  Set DrumBrute **Sync** to **USB**. `drumbrute-mcp` locks to Link's BPM and 4-beat bar phase, and forwards `0xF8` clock to the DrumBrute.
+  Set DrumBrute **Sync** to **USB**. `drumbrute-mcp` joins Link with Start/Stop sync enabled, snaps to Link's 4-beat bar phase, and forwards `0xF8`/`0xFA`/`0xFC` to the DrumBrute (and responds to DrumBrute `Transports = Both` Play/Stop CCs `54`/`51` & MMC).
+- **Hardware Performance Inputs (Active in All Clock Modes):**
+  Pressing **● Record** (`MMC 06 06`/`06 07`) arms live half-step quantized 17-voice pad overdubbing (`36–52`), and swiping the **Roller** strip (`CC 9`, when enabled in SysEx Controls) triggers live quantized stutters (`1/4`–`1/32`).
 
 ## MCP Tools
 

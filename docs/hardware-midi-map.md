@@ -116,9 +116,9 @@ Captured directly from the connected unit on **MIDI Channel 10** (`0`-indexed `9
   - `0x4117` / `0x4121`: Sequencer sends MIDI (`0x01` = USB & MIDI), Pads send MIDI (`0x01` = USB & MIDI)
   - `0x4120`: Accent Velocity Threshold (`0x6E` = `110`)
   - `0x4122` / `0x4123` / `0x4124`: Metronome (`1/4`), Pause mode (`From current`), Next bank (`Then pattern`)
-  - `0x4153` / `0x412b` / `0x4125`: Roller Mode (`0x00` = Looper), Roller MIDI Send (`0x01` = **On**, toggled from `Off` via `sysex-controls`), Roller CC (`0x09` = **CC 9**)
+  - `0x4153` / `0x412b` / `0x4125`: Roller Mode (`0x00` = Looper), Roller MIDI Send (enable `0x01` in `sysex-controls` for `CC 9`), Roller CC (`0x09` = **CC 9**)
   - `0x4150` / `0x4151` / `0x4152`: Vegas Mode (`Off`), Step Repeat Randomizer (`Off`), Step Repeat Probability (`0x64` = `100%`)
-  - `0x4160`: Transport Mode (`0x02` = **MMC**; `0` Off, `1` MIDI, `2` MMC, `3` Both)
+  - `0x4160`: Transport Mode (updated to `0x03` = **Both**; `0` Off, `1` MIDI, `2` MMC, `3` Both)
   - `0x4161`/`0x4164`, `0x4162`/`0x4165`, `0x4163`/`0x4166`: Stop (`Ch 1, CC 51`), Rec (`Ch 1, CC 50`), Play (`Ch 1, CC 54`)
 - **Linux Tooling:** [`soyersoyer/sysex-controls`](https://github.com/soyersoyer/sysex-controls) (installed locally to `~/.local/bin/sysex-controls`, also supports Akai MPK/MPD controllers; does not manage pattern banks or firmware updates).
 
