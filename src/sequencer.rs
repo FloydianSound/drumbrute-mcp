@@ -57,6 +57,7 @@ pub struct QueuedTransition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequencerSnapshot {
     pub playing: bool,
+    pub paused: bool,
     pub recording: bool,
     pub roller_division: Option<RollerDivision>,
     pub bpm: f64,
@@ -77,6 +78,7 @@ pub struct SequencerSnapshot {
 
 pub struct SequencerState {
     pub playing: bool,
+    pub paused: bool,
     pub recording: bool,
     pub roller: Option<RollerDivision>,
     pub bpm: f64,
@@ -99,6 +101,7 @@ impl SequencerState {
     pub fn new(bpm: f64, drum_map: DrumMap) -> Self {
         Self {
             playing: false,
+            paused: false,
             recording: false,
             roller: None,
             bpm: bpm.clamp(40.0, 240.0),
@@ -129,6 +132,7 @@ impl SequencerState {
         muted_voices.sort();
         SequencerSnapshot {
             playing: self.playing,
+            paused: self.paused,
             recording: self.recording,
             roller_division: self.roller,
             bpm: self.bpm,
@@ -146,6 +150,46 @@ impl SequencerState {
             link_peers,
             midi_in_port: midi_in_port.map(str::to_string),
         }
+    }
+
+    /// Start or resume playback. Resumes from the saved position when paused.
+    pub fn start_playback(&mut self) -> bool {
+        if self.playing {
+            return false;
+        }
+        self.playing = true;
+        if !self.paused {
+            self.step_index = 0;
+            self.sub_tick = 0;
+            self.bar_count = 0;
+        }
+        self.paused = false;
+        true
+    }
+
+    /// Pause playback in place, keeping current step/bar position for resume.
+    pub fn pause_playback(&mut self, sink: &dyn MidiSink) -> bool {
+        if !self.playing {
+            return false;
+        }
+        self.playing = false;
+        self.paused = true;
+        self.roller = None;
+        self.flush_note_offs(sink);
+        true
+    }
+
+    /// Stop playback and rewind back to bar 1, step 1.
+    pub fn stop_playback(&mut self, sink: &dyn MidiSink) -> bool {
+        let changed = self.playing || self.paused || self.step_index > 0 || self.bar_count > 0;
+        self.playing = false;
+        self.paused = false;
+        self.step_index = 0;
+        self.sub_tick = 0;
+        self.bar_count = 0;
+        self.roller = None;
+        self.flush_note_offs(sink);
+        changed
     }
 
     pub fn queue_pattern(
@@ -397,28 +441,47 @@ impl SequencerHandle {
     }
 
     pub fn play(&self) {
-        let mut st = self.state.lock().unwrap();
-        if !st.playing {
-            st.playing = true;
-            st.step_index = 0;
-            st.sub_tick = 0;
-            st.bar_count = 0;
-            if self.send_clock && self.clock_source == ClockSource::Internal {
-                self.sink.send_start();
-            }
-        }
+        self.play_local(true);
+    }
+
+    pub fn pause(&self) {
+        self.pause_local(true);
     }
 
     pub fn stop(&self) {
+        self.stop_local(true);
+    }
+
+    fn play_local(&self, push_link: bool) {
         let mut st = self.state.lock().unwrap();
-        if st.playing {
-            st.playing = false;
-            st.sub_tick = 0;
-            st.roller = None;
-            st.flush_note_offs(self.sink.as_ref());
-            if self.send_clock {
-                self.sink.send_stop();
-            }
+        if st.start_playback() && self.send_clock && self.clock_source == ClockSource::Internal {
+            self.sink.send_start();
+        }
+        drop(st);
+        if push_link && let Some(link) = &self.link {
+            link.set_is_playing(true);
+        }
+    }
+
+    fn pause_local(&self, push_link: bool) {
+        let mut st = self.state.lock().unwrap();
+        if st.pause_playback(self.sink.as_ref()) && self.send_clock {
+            self.sink.send_stop();
+        }
+        drop(st);
+        if push_link && let Some(link) = &self.link {
+            link.set_is_playing(false);
+        }
+    }
+
+    fn stop_local(&self, push_link: bool) {
+        let mut st = self.state.lock().unwrap();
+        if st.stop_playback(self.sink.as_ref()) && self.send_clock {
+            self.sink.send_stop();
+        }
+        drop(st);
+        if push_link && let Some(link) = &self.link {
+            link.set_is_playing(false);
         }
     }
 
@@ -485,8 +548,15 @@ fn spawn_input_listener(handle: SequencerHandle, rx: mpsc::Receiver<MidiInputMsg
     std::thread::spawn(move || {
         let mut tracker = MidiClockTracker::default();
         while let Ok(msg) = rx.recv() {
-            let mut st = handle.state.lock().unwrap();
-            apply_midi_input_msg(&mut st, handle.sink.as_ref(), &mut tracker, false, msg);
+            match msg {
+                MidiInputMsg::Mmc(MmcCommand::Play) => handle.play(),
+                MidiInputMsg::Mmc(MmcCommand::Pause) => handle.pause(),
+                MidiInputMsg::Mmc(MmcCommand::Stop) => handle.stop(),
+                other => {
+                    let mut st = handle.state.lock().unwrap();
+                    apply_midi_input_msg(&mut st, handle.sink.as_ref(), &mut tracker, false, other);
+                }
+            }
         }
     });
 }
@@ -534,10 +604,21 @@ fn run_internal_loop(handle: &SequencerHandle) {
 
 fn run_link_loop(handle: &SequencerHandle, link: &LinkBridge) {
     let mut was_playing = false;
+    let mut last_link_playing = link.is_playing();
     let mut next_pulse_index: i64 = 0;
     let mut nudge_offset_us: i64 = 0;
 
     loop {
+        let link_playing = link.is_playing();
+        if link_playing != last_link_playing {
+            last_link_playing = link_playing;
+            if link_playing {
+                handle.play_local(false);
+            } else {
+                handle.stop_local(false);
+            }
+        }
+
         let (playing, nudge_ms) = {
             let mut st = handle.state.lock().unwrap();
             let nudge = std::mem::take(&mut st.pending_nudge_ms);
@@ -562,7 +643,9 @@ fn run_link_loop(handle: &SequencerHandle, link: &LinkBridge) {
             {
                 let mut st = handle.state.lock().unwrap();
                 let steps = st.current.steps.max(16) as i64;
-                st.step_index = next_step.rem_euclid(steps) as usize;
+                if st.step_index == 0 && st.bar_count == 0 {
+                    st.step_index = next_step.rem_euclid(steps) as usize;
+                }
                 st.sub_tick = 0;
                 st.bpm = tempo.clamp(40.0, 240.0);
             }
@@ -618,10 +701,7 @@ pub fn apply_midi_input_msg(
     match msg {
         MidiInputMsg::Clock(clock) if follow_clock => match clock {
             MidiClockMsg::Start => {
-                st.sub_tick = 0;
-                st.playing = true;
-                st.step_index = 0;
-                st.bar_count = 0;
+                st.start_playback();
                 None
             }
             MidiClockMsg::Continue => {
@@ -629,10 +709,7 @@ pub fn apply_midi_input_msg(
                 None
             }
             MidiClockMsg::Stop => {
-                st.sub_tick = 0;
-                st.playing = false;
-                st.roller = None;
-                st.flush_note_offs(sink);
+                st.stop_playback(sink);
                 None
             }
             MidiClockMsg::Pulse(ts) => {
@@ -651,6 +728,15 @@ pub fn apply_midi_input_msg(
             match cmd {
                 MmcCommand::RecordStart => st.recording = true,
                 MmcCommand::RecordExit => st.recording = false,
+                MmcCommand::Play if !follow_clock => {
+                    st.start_playback();
+                }
+                MmcCommand::Pause if !follow_clock => {
+                    st.pause_playback(sink);
+                }
+                MmcCommand::Stop if !follow_clock => {
+                    st.stop_playback(sink);
+                }
                 MmcCommand::Play | MmcCommand::Stop | MmcCommand::Pause => {}
             }
             None
@@ -935,5 +1021,40 @@ mod tests {
             MidiInputMsg::Mmc(MmcCommand::RecordExit),
         );
         assert!(!st.recording);
+
+        // MMC Pause preserves step position; Play resumes; Stop resets to step 0.
+        st.step_index = 7;
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::Mmc(MmcCommand::Pause),
+        );
+        assert!(!st.playing);
+        assert!(st.paused);
+        assert_eq!(st.step_index, 7);
+
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::Mmc(MmcCommand::Play),
+        );
+        assert!(st.playing);
+        assert!(!st.paused);
+        assert_eq!(st.step_index, 7);
+
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::Mmc(MmcCommand::Stop),
+        );
+        assert!(!st.playing);
+        assert!(!st.paused);
+        assert_eq!(st.step_index, 0);
     }
 }

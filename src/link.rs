@@ -14,6 +14,7 @@ impl LinkBridge {
         let clamped = initial_bpm.clamp(40.0, 240.0);
         let link = AblLink::new(clamped);
         link.enable(true);
+        link.enable_start_stop_sync(true);
         Self {
             link,
             session: Mutex::new(SessionState::new()),
@@ -54,6 +55,20 @@ impl LinkBridge {
         ss.set_tempo(clamped, now);
         self.link.commit_app_session_state(&ss);
     }
+
+    pub fn is_playing(&self) -> bool {
+        let mut ss = self.session.lock().unwrap();
+        self.link.capture_app_session_state(&mut ss);
+        ss.is_playing()
+    }
+
+    pub fn set_is_playing(&self, playing: bool) {
+        let now = self.link.clock_micros();
+        let mut ss = self.session.lock().unwrap();
+        self.link.capture_app_session_state(&mut ss);
+        ss.set_is_playing(playing, now);
+        self.link.commit_app_session_state(&ss);
+    }
 }
 
 #[cfg(test)]
@@ -74,5 +89,11 @@ mod tests {
         // At 132 BPM, 1 beat is ~454,545 us.
         let delta_us = t_next - now;
         assert!((440_000..=470_000).contains(&delta_us), "delta_us={delta_us}");
+
+        assert!(!link.is_playing());
+        link.set_is_playing(true);
+        assert!(link.is_playing());
+        link.set_is_playing(false);
+        assert!(!link.is_playing());
     }
 }

@@ -37,5 +37,5 @@ Use this when **Traktor Pro 4** (with Ableton Link enabled) is your deck master:
    ```bash
    drumbrute-mcp --clock-source link --send-clock --autostart
    ```
-3. `drumbrute-mcp` joins Link (`QUANTUM = 4.0`), snaps playback start to the next 16th-note boundary on Link's 4-beat grid, schedules pulses via `time_at_beat`, and forwards `0xF8`/`0xFA`/`0xFC` to the DrumBrute.
+3. `drumbrute-mcp` joins Link (`QUANTUM = 4.0`, Start/Stop Sync enabled), snaps playback start to the next 16th-note boundary on Link's 4-beat grid, schedules pulses via `time_at_beat`, and forwards `0xF8`/`0xFA`/`0xFC` to the DrumBrute. Pressing physical **Play**, **Pause**, or **Stop** (MMC `06 02` / `06 09` / `06 01`) on the DrumBrute also starts, pauses, or stops both `drumbrute-mcp` and global Ableton Link transport.
 4. Use `-10ms` / `+10ms` in the Web UI (or `nudge_ms` in MCP) to compensate for any USB-MIDI vs audio-interface latency offset (`±250 ms`).

@@ -55,8 +55,8 @@ You do **not** need to sweep or press these during capture—they are 100% analo
 
 `MidirInput::connect` (via `parse_midi_input`) runs across all `--clock-source` modes (`internal`, `link`, `drumbrute`) and wires:
 
-- **Clock / Transport (`--clock-source drumbrute` only):** `0xF8` (Pulse), `0xFA` (Start), `0xFB` (Continue), `0xFC` (Stop).
-- **MMC `Record` (`06 06` / `06 07`):** Arms/disarms `recording` state (`SequencerSnapshot.recording`, Web UI `● Rec` button).
+- **Clock (`--clock-source drumbrute` only):** `0xF8` (Pulse), `0xFA` (Start), `0xFB` (Continue), `0xFC` (Stop).
+- **MMC Transport (`06 01` Stop, `06 02` Play, `06 06`/`06 07` Record, `06 09` Pause):** Drives `recording` arm state in all modes and triggers `Play`/`Pause`/`Stop` playback (plus global Ableton Link Start/Stop sync and `--send-clock` `0xFA`/`0xFC`) in `internal`/`link` modes (`Sync = USB`).
 - **17-Voice Pad Overdub (`NoteOn` on Ch 10 / `DrumMap` notes):** When `recording` is armed, quantizes pad hits (`1..=127` velocity → `o`/`x`/`X`) directly onto the active step (`sub_tick <= 2` snaps to current step; `>= 3` anticipates next step).
 - **Roller / Looper Touch Strip (`CC 9` on Ch 10):** Triggers sub-tick quantized live stutters (`25` = `1/4`, `50` = `1/8`, `75` = `1/16`, `100` = `1/32`) repeating captured step hits until released (`0`).
 

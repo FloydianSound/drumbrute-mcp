@@ -42,13 +42,13 @@ Each voice string accepts `16`, `32`, or `64` non-whitespace characters (shorter
 
 When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.0:8765`) serves:
 - `GET /` — Phone/DJ Web Controller (`src/ui.html`).
-- `GET /api/state` — JSON `SequencerSnapshot` (`playing`, `recording`, `roller_division`, `bpm`, `bar`, `step_in_bar`, `pattern_name`, `pattern_notation`, `clock_source`, `link_peers`, `midi_port`, `midi_in_port`, `muted_voices`).
-- `POST /api/control` — `{ "action": "play" | "stop" | "toggle_rec" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
+- `GET /api/state` — JSON `SequencerSnapshot` (`playing`, `paused`, `recording`, `roller_division`, `bpm`, `bar`, `step_in_bar`, `pattern_name`, `pattern_notation`, `clock_source`, `link_peers`, `midi_port`, `midi_in_port`, `muted_voices`).
+- `POST /api/control` — `{ "action": "play" | "pause" | "stop" | "toggle_rec" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
 - `POST /api/prompt` — `{ "prompt": "...", "transition": "fill_1bar" }` → forwards to `--llm-url` (`--llm-model`) and queues the returned pattern.
 - `POST /mcp` — Streamable HTTP JSON-RPC 2.0 MCP endpoint (same tools as `--mcp-stdio`).
 
 ### MCP Tools (`tools/list`)
 - `get_state` — Current snapshot, all 17 voices, and notation legend.
 - `queue_pattern` — Queue `voices`, `name`, `steps` (`16|32|64`), `transition`, `mode` (`replace|layer`), and optional `bpm`.
-- `transport` — `play`, `stop`, `set_bpm`, `nudge_ms`, `revert`.
+- `transport` — `play`, `pause`, `stop`, `set_bpm`, `nudge_ms`, `revert`.
 - `mute_voices` — `mute`, `unmute`, `clear_all`.
