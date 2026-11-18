@@ -116,3 +116,38 @@ Captured directly from the connected unit on **MIDI Channel 10** (`0`-indexed `9
   - `0x4160`: Transport Mode (`0x02` = **MMC**; `0` Off, `1` MIDI, `2` MMC, `3` Both)
   - `0x4161`/`0x4164`, `0x4162`/`0x4165`, `0x4163`/`0x4166`: Stop (`Ch 1, CC 51`), Rec (`Ch 1, CC 50`), Play (`Ch 1, CC 54`)
 - **Linux Tooling:** [`soyersoyer/sysex-controls`](https://github.com/soyersoyer/sysex-controls) (installed locally to `~/.local/bin/sysex-controls`, also supports Akai MPK/MPD controllers; does not manage pattern banks or firmware updates).
+
+---
+
+## 8. Physical Front-Panel Layout (Overhead Zone Map)
+
+Verified visually from an overhead panel reference of the Original Arturia DrumBrute (note: pads sit in a single **`1×12` row along the bottom edge**, with the sequencer, filter, and pattern effects in the upper half):
+
+### Top Half (Left → Center → Right)
+- **Upper-Left (Display, Transport, Tempo & Modes):**
+  - Dark bar: `Tempo / Value` 7-segment LED display → **Record** (red `●`), **Stop** (`■`), **Play/Pause** (green `II/▶`) → **Sync** LEDs (`INT`, `USB`, `MIDI`, `CLK`) + `Sync` button.
+  - Below bar: White `Rate / Fine` encoder + `Tap Tempo` button, followed by `MODES` (`Song`, `Bank`, `Ptrn`), `Step`, and `Accnt`.
+- **Upper-Center (Pattern Management & Bar Navigation):**
+  - `Copy`, `Erase` → `16 / 32 / 48 / 64` bar-page LEDs over `<<` / `>>` → `Last Step`, `Save`.
+- **Upper-Right (`OUTPUT FILTER`, `Master Volume` & `PATTERN EFFECTS`):**
+  - **`OUTPUT FILTER` (Steiner-Parker analog):** `Cutoff` + `HPF` push-switch/LED, `Resonance` + `Bypass` push-switch/LED → large `Master Volume` knob *(all analog, zero MIDI)*.
+  - **`PATTERN EFFECTS` (directly below Filter):** White `Swing` knob + `Current Track` button → white `Randomness` knob + `Current Track` button → **`1/4`, `1/8`, `1/16`, `1/32` touch strip** (`Step Repeat` LEDs `1–4` underneath; emits quantized **`CC 9`** when `0x412b` is enabled).
+
+### Middle Full-Width Strip
+- **16-Step Sequencer Buttons (`1`–`16`):** Grouped `4×4` with tick dividers (`A/1`–`D/4` + `1/8`, `1/8T`, `1/16`, `1/16T`, `1/32` sub-labels on steps `1–5`; `Shift` labels `Global BPM` on `15`, `Polyrhythm` on `16`).
+
+### Lower Half (Far-Left Utility + `1×12` Voice Columns & Bottom Pad Row)
+- **Far-Left Column:** `METRONOME` (`Metro Volume` + `On`) above `Mute` (`Shift: Clear`), `Solo` (`Shift: Clear`), and round `Shift` button.
+- **12 Analog Voice Columns (Left-to-Right, ending in the `1×12` square pad row):**
+  1. **`Kick 1`** (`Impact`, `Decay`, `Pitch`, `Level` + shared `Sweep` in col 2 top) → Pad 1 (`Note 36`)
+  2. **`Kick 2`** (`Decay`, `Pitch`, `Level` below `Sweep`) → Pad 2 (`Note 37`)
+  3. **`Snare`** (`Snap Tone`, `Snap Decay`, `Snap Level`, `Level` + shared `Drum Tone` in col 4 top) → Pad 3 (`Note 38`)
+  4. **`Clap`** (`Decay`, `Tone`, `Level` below `Drum Tone`) → Pad 4 (`Note 39`)
+  5. **`Rim / Claves`** (`Rim`/`Claves` LEDs + `Type` toggle, `Rim Tone`, `Level`) → Pad 5 (`Note 40` / `41`)
+  6. **`Closed Hat`** (`Decay`, `Pitch`, `Level`) → Pad 6 (`Note 42`)
+  7. **`Open Hat`** (`Decay`, `Pitch`, `Level`) → Pad 7 (`Note 43`)
+  8. **`Tom Hi`** (`Conga`/`Tom` LEDs + `Type` toggle, `Pitch`, `Level`) → Pad 8 (`Note 44` / `45`)
+  9. **`Tom Low`** (`Conga`/`Tom` LEDs + `Type` toggle, `Pitch`, `Level`) → Pad 9 (`Note 46` / `47`)
+  10. **`Cymbal`** (`Cymbal`/`Rev. Cymbal` LEDs + `Type` toggle, `Decay`, `Tone`, `Level`) → Pad 10 (`Note 48` / `49`)
+  11. **`Maracas / Tamb`** *(below Arturia logo)* (`Maracas`/`Tambourine` LEDs + `Type` toggle, `Tamb Decay`, `Level`) → Pad 11 (`Note 50` / `51`)
+  12. **`Zap`** (`Decay`, `Pitch`, `Level`) → Pad 12 (`Note 52`)
