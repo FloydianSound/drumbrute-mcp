@@ -45,7 +45,7 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 
 - `get_state` — Current BPM, bar/step, active pattern (`X`/`x`/`o`/`.`), muted voices, and all 17 DrumBrute voices.
 - `queue_pattern` — Queue a new beat with bar-quantized transitions (`immediate`, `next_bar`, `fill_1bar`, `morph_4bars`) and `replace`/`layer` modes.
-- `transport` — `play`, `pause`, `stop`, `set_bpm`, `nudge_ms` (manual phase beatmatch), and `revert` (undo to previous beat).
+- `transport` — `play`, `stop`, `set_bpm`, `nudge_ms` (manual phase beatmatch), and `revert` (undo to previous beat).
 - `mute_voices` — Live mute/unmute per voice.
 
 ## Optional: Running a Local LLM Directly on the DJ PC

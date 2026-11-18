@@ -180,7 +180,6 @@ fn exec_transport(seq: &SequencerHandle, args: &Value) -> Result<Value, String> 
 
     match action {
         "play" => seq.play(),
-        "pause" => seq.pause(),
         "stop" => seq.stop(),
         "set_bpm" => {
             let bpm = args
@@ -269,7 +268,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["play", "pause", "stop", "set_bpm", "nudge_ms", "revert"] },
+                    "action": { "type": "string", "enum": ["play", "stop", "set_bpm", "nudge_ms", "revert"] },
                     "bpm": { "type": "number" },
                     "delta_ms": { "type": "integer" }
                 },

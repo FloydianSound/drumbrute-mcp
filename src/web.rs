@@ -60,7 +60,6 @@ async fn api_control(
 ) -> impl IntoResponse {
     match req.action.as_str() {
         "play" => app.seq.play(),
-        "pause" => app.seq.pause(),
         "stop" => app.seq.stop(),
         "toggle_rec" => {
             app.seq.toggle_recording();

@@ -32,7 +32,6 @@
   <div class="card">
     <div class="row">
       <button id="playBtn" class="primary" onclick="ctrl({action:'play'})">▶ Play</button>
-      <button onclick="ctrl({action:'pause'})">⏸ Pause</button>
       <button onclick="ctrl({action:'stop'})">■ Stop</button>
       <button id="recBtn" onclick="ctrl({action:'toggle_rec'})">● Rec</button>
       <button onclick="ctrl({action:'revert'})">↩ Revert</button>
@@ -86,10 +85,9 @@
         : s.clock_source === 'link'
           ? `LINK (${s.link_peers})`
           : `DB→LINK (${s.link_peers})`;
-      const transportState = s.playing ? 'PLAYING' : (s.paused ? 'PAUSED' : 'STOPPED');
       const recLabel = s.recording ? ' · REC' : '';
       const rollLabel = s.roller_division ? ` · ROLL:${s.roller_division}` : '';
-      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${transportState} · ${clockLabel}${recLabel}${rollLabel}`;
+      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${s.playing ? 'PLAYING' : 'STOPPED'} · ${clockLabel}${recLabel}${rollLabel}`;
       const recBtn = document.getElementById('recBtn');
       recBtn.className = s.recording ? 'primary' : '';
       document.getElementById('patName').textContent = s.pattern_name;
