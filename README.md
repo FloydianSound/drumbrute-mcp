@@ -28,6 +28,11 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 - `--drum-map <PATH>` — Optional JSON file overriding default DrumBrute MIDI channel/note numbers.
 - `--mcp-stdio` — Run MCP JSON-RPC 2.0 over stdin/stdout for desktop MCP clients.
 
+## Documentation
+
+- [Clock Modes & Ableton Link Sync](docs/clock-and-link.md) — `internal` / `link` / `drumbrute` clock modes, hardware Sync settings, and jitter smoothing.
+- [DrumBrute MIDI Map, Pattern Notation & MCP API](docs/midi-and-mcp.md) — 17-voice note map, `X/x/o/.` step notation, transitions, HTTP endpoints, and MCP JSON-RPC 2.0 tools.
+
 ## Ableton Link & Hardware Clock Modes
 
 - **DrumBrute Tempo Knob → AI Sequencer + Ableton Link (`--clock-source drumbrute`)**:
