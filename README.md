@@ -58,7 +58,7 @@ By default, point `--llm-url` at your bedroom workstation over Ethernet (zero Py
 
 ## Windows 11 Hardware Deployment (Next Phase)
 
-1. Build on Windows (`cargo build --release`) or cross-compile to `x86_64-pc-windows-gnu`.
+1. Download `drumbrute-mcp.exe` from the **Windows Build** GitHub Actions artifact (built automatically via [`.github/workflows/windows-build.yml`](.github/workflows/windows-build.yml) on every push to `main`), or build locally on Windows (`cargo build --release`).
 2. Plug DrumBrute into the DJ PC via USB (or USB-MIDI adapter) and verify with `drumbrute-mcp.exe --list-ports`.
 3. Launch `drumbrute-mcp.exe --llm-url http://<workstation-ip>:11434/v1/chat/completions --llm-model <model>`.
 4. Open `http://<dj-pc-ip>:8765/` on your phone or connect your workstation MCP client to `http://<dj-pc-ip>:8765/mcp`.

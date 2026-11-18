@@ -1,0 +1,36 @@
+name: Windows Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Ensure LLVM libclang for rusty_link bindgen
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
+            choco install llvm -y --no-progress
+          }
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release executable
+        run: cargo build --release
+
+      - name: Upload drumbrute-mcp.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: drumbrute-mcp-windows-x86_64
+          path: target/release/drumbrute-mcp.exe
