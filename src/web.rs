@@ -61,6 +61,9 @@ async fn api_control(
     match req.action.as_str() {
         "play" => app.seq.play(),
         "stop" => app.seq.stop(),
+        "toggle_rec" => {
+            app.seq.toggle_recording();
+        }
         "revert" => {
             let mut st = app.seq.state.lock().unwrap();
             if let Err(e) = st.revert_pattern() {

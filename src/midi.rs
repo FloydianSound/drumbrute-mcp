@@ -195,6 +195,87 @@ pub enum MidiClockMsg {
     Stop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmcCommand {
+    Stop,
+    Play,
+    RecordStart,
+    RecordExit,
+    Pause,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidiInputMsg {
+    Clock(MidiClockMsg),
+    NoteOn {
+        channel: u8,
+        note: u8,
+        velocity: u8,
+    },
+    ControlChange {
+        channel: u8,
+        controller: u8,
+        value: u8,
+    },
+    Mmc(MmcCommand),
+}
+
+/// Decode a raw MIDI packet into clock/transport, note-on, CC, and MMC SysEx events.
+pub fn parse_midi_input(msg: &[u8], now: Instant) -> Vec<MidiInputMsg> {
+    let mut out = Vec::new();
+    let mut non_rt = Vec::with_capacity(msg.len());
+
+    for &byte in msg {
+        match byte {
+            0xF8 => out.push(MidiInputMsg::Clock(MidiClockMsg::Pulse(now))),
+            0xFA => out.push(MidiInputMsg::Clock(MidiClockMsg::Start)),
+            0xFB => out.push(MidiInputMsg::Clock(MidiClockMsg::Continue)),
+            0xFC => out.push(MidiInputMsg::Clock(MidiClockMsg::Stop)),
+            _ => non_rt.push(byte),
+        }
+    }
+
+    if non_rt.first() == Some(&0xF0) {
+        // MMC SysEx: F0 7F <device_id> 06 <cmd> F7
+        if non_rt.len() == 6 && non_rt[1] == 0x7F && non_rt[3] == 0x06 && non_rt[5] == 0xF7 {
+            let cmd = match non_rt[4] {
+                0x01 => Some(MmcCommand::Stop),
+                0x02 => Some(MmcCommand::Play),
+                0x06 => Some(MmcCommand::RecordStart),
+                0x07 => Some(MmcCommand::RecordExit),
+                0x09 => Some(MmcCommand::Pause),
+                _ => None,
+            };
+            if let Some(c) = cmd {
+                out.push(MidiInputMsg::Mmc(c));
+            }
+        }
+        return out;
+    }
+
+    if non_rt.len() >= 3 {
+        let status = non_rt[0] & 0xF0;
+        let channel = non_rt[0] & 0x0F;
+        let d1 = non_rt[1] & 0x7F;
+        let d2 = non_rt[2] & 0x7F;
+        match status {
+            0x90 if d2 > 0 => out.push(MidiInputMsg::NoteOn {
+                channel,
+                note: d1,
+                velocity: d2,
+            }),
+            0xB0 => out.push(MidiInputMsg::ControlChange {
+                channel,
+                controller: d1,
+                value: d2,
+            }),
+            _ => {}
+        }
+    }
+
+    out
+}
+
 /// Adaptive EMA smoother converting 24-PPQN MIDI Clock intervals into a stable BPM.
 #[derive(Debug, Default)]
 pub struct MidiClockTracker {
@@ -233,9 +314,9 @@ impl MidiClockTracker {
     }
 }
 
-/// Real hardware USB-MIDI / DIN-MIDI clock input using `midir`.
+/// Real hardware USB-MIDI / DIN-MIDI input using `midir`.
 pub struct MidirInput {
-    _conn: MidiInputConnection<mpsc::Sender<MidiClockMsg>>,
+    _conn: MidiInputConnection<mpsc::Sender<MidiInputMsg>>,
     name: String,
 }
 
@@ -247,7 +328,7 @@ impl MidirInput {
 
     pub fn connect(
         port_filter: Option<&str>,
-        tx: mpsc::Sender<MidiClockMsg>,
+        tx: mpsc::Sender<MidiInputMsg>,
     ) -> Result<Self, String> {
         let mut midi_in = MidiInput::new("drumbrute-mcp-in").map_err(|e| e.to_string())?;
         midi_in.ignore(Ignore::None);
@@ -258,14 +339,7 @@ impl MidirInput {
                 "drumbrute-in",
                 move |_stamp_us, msg, sender| {
                     let now = Instant::now();
-                    for &byte in msg {
-                        let ev = match byte {
-                            0xF8 => MidiClockMsg::Pulse(now),
-                            0xFA => MidiClockMsg::Start,
-                            0xFB => MidiClockMsg::Continue,
-                            0xFC => MidiClockMsg::Stop,
-                            _ => continue,
-                        };
+                    for ev in parse_midi_input(msg, now) {
                         let _ = sender.send(ev);
                     }
                 },
@@ -312,5 +386,42 @@ mod tests {
         // Long gap (>150ms) resets tracker cleanly without polluting BPM.
         t += Duration::from_millis(400);
         assert!(tracker.on_pulse(t).is_none());
+    }
+
+    #[test]
+    fn parse_midi_input_decodes_notes_cc_mmc_and_clock() {
+        let now = Instant::now();
+        assert_eq!(
+            parse_midi_input(&[0x99, 36, 110], now),
+            vec![MidiInputMsg::NoteOn {
+                channel: 9,
+                note: 36,
+                velocity: 110
+            }]
+        );
+        // NoteOn with velocity 0 is treated as NoteOff and ignored.
+        assert!(parse_midi_input(&[0x99, 36, 0], now).is_empty());
+
+        assert_eq!(
+            parse_midi_input(&[0xB9, 9, 75], now),
+            vec![MidiInputMsg::ControlChange {
+                channel: 9,
+                controller: 9,
+                value: 75
+            }]
+        );
+
+        assert_eq!(
+            parse_midi_input(&[0xF0, 0x7F, 0x7F, 0x06, 0x06, 0xF7], now),
+            vec![MidiInputMsg::Mmc(MmcCommand::RecordStart)]
+        );
+        assert_eq!(
+            parse_midi_input(&[0xF0, 0x7F, 0x7F, 0x06, 0x07, 0xF7], now),
+            vec![MidiInputMsg::Mmc(MmcCommand::RecordExit)]
+        );
+        assert_eq!(
+            parse_midi_input(&[0xF8], now),
+            vec![MidiInputMsg::Clock(MidiClockMsg::Pulse(now))]
+        );
     }
 }

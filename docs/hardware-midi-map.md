@@ -51,16 +51,21 @@ You do **not** need to sweep or press these during capture—they are 100% analo
 
 ---
 
-## 5. Current `drumbrute-mcp` Input Coverage (`src/midi.rs`)
+## 5. Current `drumbrute-mcp` Input Coverage (`src/midi.rs`, `src/sequencer.rs`)
 
-Right now, `MidirInput::connect` in `src/midi.rs` **only** parses MIDI Real-Time timing/transport bytes:
+`MidirInput::connect` (via `parse_midi_input`) runs across all `--clock-source` modes (`internal`, `link`, `drumbrute`) and wires:
 
-- `0xF8` (Clock Pulse)
-- `0xFA` (Start)
-- `0xFB` (Continue)
-- `0xFC` (Stop)
+- **Clock / Transport (`--clock-source drumbrute` only):** `0xF8` (Pulse), `0xFA` (Start), `0xFB` (Continue), `0xFC` (Stop).
+- **MMC `Record` (`06 06` / `06 07`):** Arms/disarms `recording` state (`SequencerSnapshot.recording`, Web UI `● Rec` button).
+- **17-Voice Pad Overdub (`NoteOn` on Ch 10 / `DrumMap` notes):** When `recording` is armed, quantizes pad hits (`1..=127` velocity → `o`/`x`/`X`) directly onto the active step (`sub_tick <= 2` snaps to current step; `>= 3` anticipates next step).
+- **Roller / Looper Touch Strip (`CC 9` on Ch 10):** Triggers sub-tick quantized live stutters (`25` = `1/4`, `50` = `1/8`, `75` = `1/16`, `100` = `1/32`) repeating captured step hits until released (`0`).
 
-All **Notes (`0x80`/`0x90`)**, **Control Changes (`0xB0`)**, **Program Changes (`0xC0`)**, **Aftertouch (`0xA0`/`0xD0`)**, and **SysEx / MMC (`0xF0 ... 0xF7`)** incoming from the DrumBrute are currently ignored until wired into `SequencerHandle`.
+- **Hardware Pattern Isolation When Recording:**
+  - Lit vs. unlit `Step 1–16` LEDs after pressing **`Bank`**, **`Ptrn`**, or **`Song`** show saved vs. empty slots.
+  - Clear one slot with **`Erase`** → **`Ptrn`/`Bank`/`Song`** → tap **`Step`**.
+  - Set **`Sequencer sends MIDI notes` (`0x4117`) = `Off`** in **SysEx Controls** (keeping **`Pads send MIDI notes` (`0x4121`) = `USB & MIDI`**) so playing a non-empty hardware pattern never records hardware steps into `drumbrute-mcp` when `● Record` is armed.
+
+Aftertouch/Pressure (`0xA0`/`0xD0`) and incoming Program Changes (`0xC0`) remain unmapped.
 
 ---
 

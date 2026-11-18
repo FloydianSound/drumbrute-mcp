@@ -16,7 +16,7 @@ Open `http://127.0.0.1:8765/` in a browser for the DJ Web UI, or send MCP JSON-R
 Run `drumbrute-mcp --help` for full parser-driven options:
 - `--list-ports` — List detected USB/DIN MIDI output and input ports and exit.
 - `--midi-port <NAME>` — Connect to a MIDI output port matching `<NAME>` (default: auto-match `DrumBrute`).
-- `--midi-in-port <NAME>` — MIDI input port for `--clock-source drumbrute` (default: `--midi-port` or `DrumBrute`).
+- `--midi-in-port <NAME>` — MIDI input port for hardware controls & `--clock-source drumbrute` (default: `--midi-port` or `DrumBrute`).
 - `--clock-source <internal|link|drumbrute>` — Clock master: `internal` timer (default), `link` (Ableton Link / Traktor Pro 4), or `drumbrute` (hardware Tempo knob drives AI sequencer + pushes BPM to Ableton Link).
 - `--send-clock` — Send MIDI Clock (`0xF8`) and Start/Stop out to DrumBrute (ignored in `drumbrute` clock mode to prevent clock loops).
 - `--dry-run` — Simulate MIDI output without hardware connected.

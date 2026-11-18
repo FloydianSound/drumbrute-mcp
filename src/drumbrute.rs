@@ -47,6 +47,16 @@ impl DrumMap {
     pub fn note_for(&self, voice: &str) -> Option<u8> {
         self.notes.get(voice).copied()
     }
+
+    pub fn voice_for_note(&self, channel: u8, note: u8) -> Option<&str> {
+        if channel != self.channel {
+            return None;
+        }
+        self.notes
+            .iter()
+            .find(|(_, n)| **n == note)
+            .map(|(voice, _)| voice.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -163,6 +173,17 @@ impl Pattern {
             steps,
             tracks,
         }
+    }
+
+    /// Record or overdub a single live hit at `step_index` (clamped 1..=127).
+    pub fn record_hit(&mut self, voice: &str, step_index: usize, velocity: u8) {
+        let idx = step_index % self.steps.max(1);
+        let vel = velocity.clamp(1, 127);
+        let track = self
+            .tracks
+            .entry(voice.to_string())
+            .or_insert_with(|| vec![0; self.steps]);
+        track[idx] = vel;
     }
 
     /// Return the hits `(voice, velocity)` at `step_index` (wrapped modulo `self.steps`).
@@ -320,5 +341,19 @@ mod tests {
         let s2 = current.morph_stage(&target, 2);
         assert_eq!(s2.tracks["clap"], target.tracks["clap"]);
         assert_eq!(s2.tracks["kick1"], current.tracks["kick1"]);
+    }
+
+    #[test]
+    fn voice_lookup_and_record_hit_work() {
+        let map = DrumMap::default();
+        assert_eq!(map.voice_for_note(DEFAULT_MIDI_CHANNEL, 36), Some("kick1"));
+        assert_eq!(map.voice_for_note(DEFAULT_MIDI_CHANNEL, 52), Some("zap"));
+        assert_eq!(map.voice_for_note(0, 36), None);
+        assert_eq!(map.voice_for_note(DEFAULT_MIDI_CHANNEL, 99), None);
+
+        let mut pat = Pattern::default();
+        pat.record_hit("clap", 4, 120);
+        assert_eq!(pat.tracks["clap"][4], 120);
+        assert_eq!(pat.to_notation()["clap"].chars().nth(4), Some('X'));
     }
 }

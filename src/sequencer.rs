@@ -1,6 +1,6 @@
 use crate::drumbrute::{DrumMap, Pattern, PatternMode, TransitionMode};
 use crate::link::LinkBridge;
-use crate::midi::{MidiClockMsg, MidiClockTracker, MidiSink};
+use crate::midi::{MidiClockMsg, MidiClockTracker, MidiInputMsg, MidiSink, MmcCommand};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -16,6 +16,36 @@ pub enum ClockSource {
     Drumbrute,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RollerDivision {
+    Quarter,
+    Eighth,
+    Sixteenth,
+    ThirtySecond,
+}
+
+impl RollerDivision {
+    pub fn from_cc_value(value: u8) -> Option<Self> {
+        match value {
+            0 => None,
+            1..=37 => Some(Self::Quarter),
+            38..=62 => Some(Self::Eighth),
+            63..=87 => Some(Self::Sixteenth),
+            _ => Some(Self::ThirtySecond),
+        }
+    }
+
+    pub fn pulses(self) -> u32 {
+        match self {
+            Self::Quarter => 24,
+            Self::Eighth => 12,
+            Self::Sixteenth => 6,
+            Self::ThirtySecond => 3,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct QueuedTransition {
     pub target: Pattern,
@@ -27,6 +57,8 @@ pub struct QueuedTransition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequencerSnapshot {
     pub playing: bool,
+    pub recording: bool,
+    pub roller_division: Option<RollerDivision>,
     pub bpm: f64,
     pub bar: u64,
     pub step_in_bar: usize,
@@ -45,8 +77,11 @@ pub struct SequencerSnapshot {
 
 pub struct SequencerState {
     pub playing: bool,
+    pub recording: bool,
+    pub roller: Option<RollerDivision>,
     pub bpm: f64,
     pub step_index: usize,
+    pub sub_tick: u8,
     pub bar_count: u64,
     pub current: Pattern,
     pub previous: Option<Pattern>,
@@ -55,14 +90,20 @@ pub struct SequencerState {
     pub drum_map: DrumMap,
     pub pending_nudge_ms: i64,
     active_notes: Vec<(u8, u8)>,
+    last_step_hits: Vec<(String, u8)>,
+    roller_hits: Vec<(String, u8)>,
+    roller_pulse: u32,
 }
 
 impl SequencerState {
     pub fn new(bpm: f64, drum_map: DrumMap) -> Self {
         Self {
             playing: false,
+            recording: false,
+            roller: None,
             bpm: bpm.clamp(40.0, 240.0),
             step_index: 0,
+            sub_tick: 0,
             bar_count: 0,
             current: Pattern::default(),
             previous: None,
@@ -71,6 +112,9 @@ impl SequencerState {
             drum_map,
             pending_nudge_ms: 0,
             active_notes: Vec::new(),
+            last_step_hits: Vec::new(),
+            roller_hits: Vec::new(),
+            roller_pulse: 0,
         }
     }
 
@@ -85,6 +129,8 @@ impl SequencerState {
         muted_voices.sort();
         SequencerSnapshot {
             playing: self.playing,
+            recording: self.recording,
+            roller_division: self.roller,
             bpm: self.bpm,
             bar: self.bar_count + 1,
             step_in_bar: (self.step_index % 16) + 1,
@@ -137,10 +183,7 @@ impl SequencerState {
         Ok(name)
     }
 
-    /// Advance one 16th-note step, firing MIDI NoteOn events and handling bar transitions.
-    pub fn tick_step(&mut self, sink: &dyn MidiSink) {
-        self.flush_note_offs(sink);
-
+    fn begin_step(&mut self) {
         let step_in_bar = self.step_index % 16;
         if step_in_bar == 0 {
             if self.step_index > 0 {
@@ -148,17 +191,101 @@ impl SequencerState {
             }
             self.advance_bar_transition();
         }
+    }
 
-        let hits = self.current.hits_at(self.step_index, &self.muted);
+    fn finish_step(&mut self) {
+        self.step_index = (self.step_index + 1) % self.current.steps.max(16);
+    }
+
+    /// Advance one 24-PPQN pulse, triggering steps or quantized Roller stutters.
+    pub fn tick_pulse(&mut self, sink: &dyn MidiSink) {
+        if let Some(div) = self.roller {
+            if self.sub_tick == 0 {
+                self.begin_step();
+                self.finish_step();
+            }
+            let period = div.pulses();
+            let phase = self.roller_pulse % period;
+            if phase == 0 {
+                self.flush_note_offs(sink);
+                let ch = self.drum_map.channel;
+                for (voice, vel) in &self.roller_hits {
+                    if !self.muted.contains(voice)
+                        && let Some(note) = self.drum_map.note_for(voice)
+                    {
+                        sink.send_note_on(ch, note, *vel);
+                        self.active_notes.push((ch, note));
+                    }
+                }
+            } else if phase == (period / 2).max(1) {
+                self.flush_note_offs(sink);
+            }
+            self.roller_pulse = self.roller_pulse.wrapping_add(1);
+            self.sub_tick = (self.sub_tick + 1) % 6;
+            return;
+        }
+
+        if self.sub_tick == 0 {
+            self.tick_step(sink);
+        } else if self.sub_tick == 3 {
+            self.flush_note_offs(sink);
+        }
+        self.sub_tick = (self.sub_tick + 1) % 6;
+    }
+
+    /// Update the active Roller division from an incoming DrumBrute CC 9 value.
+    pub fn set_roller_cc(&mut self, value: u8) {
+        let next = RollerDivision::from_cc_value(value);
+        if self.roller.is_none() && next.is_some() {
+            self.roller_pulse = 0;
+            self.roller_hits = if self.last_step_hits.is_empty() {
+                vec![("snare".to_string(), 100)]
+            } else {
+                self.last_step_hits.clone()
+            };
+        }
+        self.roller = next;
+    }
+
+    /// Quantize and record an incoming MIDI NoteOn into the active pattern while armed.
+    pub fn record_live_note(&mut self, channel: u8, note: u8, velocity: u8) -> Option<(String, usize)> {
+        if !self.recording {
+            return None;
+        }
+        let voice = self.drum_map.voice_for_note(channel, note)?.to_string();
+        let steps = self.current.steps.max(16);
+        let target_step = if self.playing && matches!(self.sub_tick, 1 | 2) {
+            (self.step_index + steps - 1) % steps
+        } else {
+            self.step_index % steps
+        };
+        self.current.record_hit(&voice, target_step, velocity);
+        Some((voice, target_step))
+    }
+
+    /// Advance one 16th-note step, firing MIDI NoteOn events and handling bar transitions.
+    pub fn tick_step(&mut self, sink: &dyn MidiSink) {
+        self.flush_note_offs(sink);
+        self.begin_step();
+
+        let hits: Vec<(String, u8)> = self
+            .current
+            .hits_at(self.step_index, &self.muted)
+            .into_iter()
+            .map(|(v, vel)| (v.to_string(), vel))
+            .collect();
+        if !hits.is_empty() {
+            self.last_step_hits = hits.clone();
+        }
         let ch = self.drum_map.channel;
-        for (voice, vel) in hits {
+        for (voice, vel) in &hits {
             if let Some(note) = self.drum_map.note_for(voice) {
-                sink.send_note_on(ch, note, vel);
+                sink.send_note_on(ch, note, *vel);
                 self.active_notes.push((ch, note));
             }
         }
 
-        self.step_index = (self.step_index + 1) % self.current.steps.max(16);
+        self.finish_step();
     }
 
     pub fn flush_note_offs(&mut self, sink: &dyn MidiSink) {
@@ -274,6 +401,7 @@ impl SequencerHandle {
         if !st.playing {
             st.playing = true;
             st.step_index = 0;
+            st.sub_tick = 0;
             st.bar_count = 0;
             if self.send_clock && self.clock_source == ClockSource::Internal {
                 self.sink.send_start();
@@ -285,11 +413,19 @@ impl SequencerHandle {
         let mut st = self.state.lock().unwrap();
         if st.playing {
             st.playing = false;
+            st.sub_tick = 0;
+            st.roller = None;
             st.flush_note_offs(self.sink.as_ref());
             if self.send_clock {
                 self.sink.send_stop();
             }
         }
+    }
+
+    pub fn toggle_recording(&self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        st.recording = !st.recording;
+        st.recording
     }
 
     pub fn set_bpm(&self, bpm: f64) -> f64 {
@@ -311,15 +447,23 @@ impl SequencerHandle {
         st.pending_nudge_ms = (st.pending_nudge_ms + delta_ms).clamp(-250, 250);
     }
 
-    /// Spawn the real-time sequencer background thread for the configured clock source.
+    /// Spawn the real-time sequencer background thread (and input listener when needed).
     pub fn spawn_loop(
         &self,
-        clock_rx: Option<mpsc::Receiver<MidiClockMsg>>,
+        input_rx: Option<mpsc::Receiver<MidiInputMsg>>,
     ) -> std::thread::JoinHandle<()> {
         let handle = self.clone();
         std::thread::spawn(move || match handle.clock_source {
-            ClockSource::Internal => run_internal_loop(&handle),
+            ClockSource::Internal => {
+                if let Some(rx) = input_rx {
+                    spawn_input_listener(handle.clone(), rx);
+                }
+                run_internal_loop(&handle);
+            }
             ClockSource::Link => {
+                if let Some(rx) = input_rx {
+                    spawn_input_listener(handle.clone(), rx);
+                }
                 if let Some(link) = handle.link.clone() {
                     run_link_loop(&handle, &link);
                 } else {
@@ -327,7 +471,7 @@ impl SequencerHandle {
                 }
             }
             ClockSource::Drumbrute => {
-                if let Some(rx) = clock_rx {
+                if let Some(rx) = input_rx {
                     run_drumbrute_loop(&handle, handle.link.as_deref(), rx);
                 } else {
                     run_internal_loop(&handle);
@@ -337,9 +481,18 @@ impl SequencerHandle {
     }
 }
 
+fn spawn_input_listener(handle: SequencerHandle, rx: mpsc::Receiver<MidiInputMsg>) {
+    std::thread::spawn(move || {
+        let mut tracker = MidiClockTracker::default();
+        while let Ok(msg) = rx.recv() {
+            let mut st = handle.state.lock().unwrap();
+            apply_midi_input_msg(&mut st, handle.sink.as_ref(), &mut tracker, false, msg);
+        }
+    });
+}
+
 fn run_internal_loop(handle: &SequencerHandle) {
     let mut next_tick = Instant::now();
-    let mut sub_tick: u8 = 0; // 6 MIDI clock pulses per 16th note (24 PPQN)
     loop {
         let (playing, bpm, nudge_ms) = {
             let mut st = handle.state.lock().unwrap();
@@ -354,16 +507,10 @@ fn run_internal_loop(handle: &SequencerHandle) {
             if handle.send_clock {
                 handle.sink.send_clock();
             }
-            if sub_tick == 0 {
-                let mut st = handle.state.lock().unwrap();
-                st.tick_step(handle.sink.as_ref());
-            } else if sub_tick == 3 {
-                let mut st = handle.state.lock().unwrap();
-                st.flush_note_offs(handle.sink.as_ref());
-            }
-            sub_tick = (sub_tick + 1) % 6;
+            let mut st = handle.state.lock().unwrap();
+            st.tick_pulse(handle.sink.as_ref());
         } else {
-            sub_tick = 0;
+            handle.state.lock().unwrap().sub_tick = 0;
             next_tick = Instant::now();
         }
 
@@ -416,6 +563,7 @@ fn run_link_loop(handle: &SequencerHandle, link: &LinkBridge) {
                 let mut st = handle.state.lock().unwrap();
                 let steps = st.current.steps.max(16) as i64;
                 st.step_index = next_step.rem_euclid(steps) as usize;
+                st.sub_tick = 0;
                 st.bpm = tempo.clamp(40.0, 240.0);
             }
             if handle.send_clock {
@@ -443,62 +591,87 @@ fn run_link_loop(handle: &SequencerHandle, link: &LinkBridge) {
             handle.sink.send_clock();
         }
 
-        let sub = next_pulse_index.rem_euclid(6);
-        if sub == 0 {
-            let (_, tempo) = link.beat_and_tempo(now_micros);
+        let sub = next_pulse_index.rem_euclid(6) as u8;
+        let (_, tempo) = link.beat_and_tempo(now_micros);
+        {
             let mut st = handle.state.lock().unwrap();
-            st.bpm = tempo.clamp(40.0, 240.0);
-            st.tick_step(handle.sink.as_ref());
-        } else if sub == 3 {
-            let mut st = handle.state.lock().unwrap();
-            st.flush_note_offs(handle.sink.as_ref());
+            if sub == 0 {
+                st.bpm = tempo.clamp(40.0, 240.0);
+            }
+            st.sub_tick = sub;
+            st.tick_pulse(handle.sink.as_ref());
         }
 
         next_pulse_index += 1;
     }
 }
 
-/// Process a single incoming hardware MIDI clock/transport message in DrumBrute-master mode.
-/// Returns `Some(bpm)` when a fresh smoothed BPM estimate is computed.
-pub fn apply_drumbrute_clock_msg(
+/// Process an incoming hardware MIDI event (NoteOn overdub, Roller CC 9, MMC Record, and optional Clock).
+/// Returns `Some(bpm)` when a fresh smoothed BPM estimate is computed in clock-following mode.
+pub fn apply_midi_input_msg(
     st: &mut SequencerState,
     sink: &dyn MidiSink,
     tracker: &mut MidiClockTracker,
-    sub_tick: &mut u8,
-    msg: MidiClockMsg,
+    follow_clock: bool,
+    msg: MidiInputMsg,
 ) -> Option<f64> {
     match msg {
-        MidiClockMsg::Start => {
-            *sub_tick = 0;
-            st.playing = true;
-            st.step_index = 0;
-            st.bar_count = 0;
-            None
-        }
-        MidiClockMsg::Continue => {
-            st.playing = true;
-            None
-        }
-        MidiClockMsg::Stop => {
-            *sub_tick = 0;
-            st.playing = false;
-            st.flush_note_offs(sink);
-            None
-        }
-        MidiClockMsg::Pulse(ts) => {
-            let new_bpm = tracker.on_pulse(ts);
-            if let Some(bpm) = new_bpm {
-                st.bpm = bpm;
+        MidiInputMsg::Clock(clock) if follow_clock => match clock {
+            MidiClockMsg::Start => {
+                st.sub_tick = 0;
+                st.playing = true;
+                st.step_index = 0;
+                st.bar_count = 0;
+                None
             }
-            if st.playing {
-                if *sub_tick == 0 {
-                    st.tick_step(sink);
-                } else if *sub_tick == 3 {
-                    st.flush_note_offs(sink);
+            MidiClockMsg::Continue => {
+                st.playing = true;
+                None
+            }
+            MidiClockMsg::Stop => {
+                st.sub_tick = 0;
+                st.playing = false;
+                st.roller = None;
+                st.flush_note_offs(sink);
+                None
+            }
+            MidiClockMsg::Pulse(ts) => {
+                let new_bpm = tracker.on_pulse(ts);
+                if let Some(bpm) = new_bpm {
+                    st.bpm = bpm;
                 }
-                *sub_tick = (*sub_tick + 1) % 6;
+                if st.playing {
+                    st.tick_pulse(sink);
+                }
+                new_bpm
             }
-            new_bpm
+        },
+        MidiInputMsg::Clock(_) => None,
+        MidiInputMsg::Mmc(cmd) => {
+            match cmd {
+                MmcCommand::RecordStart => st.recording = true,
+                MmcCommand::RecordExit => st.recording = false,
+                MmcCommand::Play | MmcCommand::Stop | MmcCommand::Pause => {}
+            }
+            None
+        }
+        MidiInputMsg::ControlChange {
+            channel,
+            controller,
+            value,
+        } => {
+            if channel == st.drum_map.channel && controller == 9 {
+                st.set_roller_cc(value);
+            }
+            None
+        }
+        MidiInputMsg::NoteOn {
+            channel,
+            note,
+            velocity,
+        } => {
+            st.record_live_note(channel, note, velocity);
+            None
         }
     }
 }
@@ -506,10 +679,9 @@ pub fn apply_drumbrute_clock_msg(
 fn run_drumbrute_loop(
     handle: &SequencerHandle,
     link: Option<&LinkBridge>,
-    rx: mpsc::Receiver<MidiClockMsg>,
+    rx: mpsc::Receiver<MidiInputMsg>,
 ) {
     let mut tracker = MidiClockTracker::default();
-    let mut sub_tick: u8 = 0;
     let mut last_link_push = Instant::now() - Duration::from_secs(1);
     let mut last_pushed_bpm = 0.0_f64;
 
@@ -522,7 +694,7 @@ fn run_drumbrute_loop(
 
         let new_bpm = {
             let mut st = handle.state.lock().unwrap();
-            apply_drumbrute_clock_msg(&mut st, handle.sink.as_ref(), &mut tracker, &mut sub_tick, msg)
+            apply_midi_input_msg(&mut st, handle.sink.as_ref(), &mut tracker, true, msg)
         };
 
         if let (Some(bpm), Some(link)) = (new_bpm, link) {
@@ -600,21 +772,26 @@ mod tests {
         let sink = DryRunMidiSink::new(false);
         let mut st = SequencerState::new(120.0, DrumMap::default());
         let mut tracker = MidiClockTracker::default();
-        let mut sub_tick = 0_u8;
 
-        apply_drumbrute_clock_msg(&mut st, &sink, &mut tracker, &mut sub_tick, MidiClockMsg::Start);
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            true,
+            MidiInputMsg::Clock(MidiClockMsg::Start),
+        );
         assert!(st.playing);
 
         let mut t = Instant::now();
         // 135 BPM at 24 PPQN.
         let pulse_us = 60_000_000.0 / (135.0 * 24.0);
         for _ in 0..12 {
-            apply_drumbrute_clock_msg(
+            apply_midi_input_msg(
                 &mut st,
                 &sink,
                 &mut tracker,
-                &mut sub_tick,
-                MidiClockMsg::Pulse(t),
+                true,
+                MidiInputMsg::Clock(MidiClockMsg::Pulse(t)),
             );
             t += Duration::from_secs_f64(pulse_us / 1_000_000.0);
         }
@@ -623,7 +800,140 @@ mod tests {
         assert_eq!(st.step_index, 2);
         assert!((st.bpm - 135.0).abs() < 0.2, "bpm={}", st.bpm);
 
-        apply_drumbrute_clock_msg(&mut st, &sink, &mut tracker, &mut sub_tick, MidiClockMsg::Stop);
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            true,
+            MidiInputMsg::Clock(MidiClockMsg::Stop),
+        );
         assert!(!st.playing);
+    }
+
+    #[test]
+    fn roller_cc9_triggers_quantized_stutters_until_released() {
+        let sink = DryRunMidiSink::new(false);
+        let mut st = SequencerState::new(128.0, DrumMap::default());
+        let mut tracker = MidiClockTracker::default();
+        st.playing = true;
+
+        // Fire step 0 (kick1 + hat_closed) so last_step_hits captures them.
+        st.tick_pulse(&sink);
+        let _ = sink.take_events();
+
+        // Touch 1/32 zone on Roller strip (CC 9 = 100 on Ch 10 / 9).
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::ControlChange {
+                channel: 9,
+                controller: 9,
+                value: 100,
+            },
+        );
+        assert_eq!(st.roller, Some(RollerDivision::ThirtySecond));
+
+        // 6 pulses = 1 step; at 3 pulses per 1/32 hit, kick1 (36) fires twice (pulse 0 & pulse 3).
+        for _ in 0..6 {
+            st.tick_pulse(&sink);
+        }
+        let kicks = sink
+            .take_events()
+            .into_iter()
+            .filter(|e| matches!(e, MidiEvent::NoteOn { note: 36, .. }))
+            .count();
+        assert_eq!(kicks, 2, "expected 2 thirty-second roller kick hits in 6 pulses");
+        assert_eq!(st.step_index, 2);
+
+        // Release Roller strip (CC 9 = 0).
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::ControlChange {
+                channel: 9,
+                controller: 9,
+                value: 0,
+            },
+        );
+        assert_eq!(st.roller, None);
+    }
+
+    #[test]
+    fn mmc_record_arms_live_pad_overdub_with_halfstep_quantize() {
+        let sink = DryRunMidiSink::new(false);
+        let mut st = SequencerState::new(128.0, DrumMap::default());
+        let mut tracker = MidiClockTracker::default();
+        st.playing = true;
+
+        // Notes while disarmed are ignored.
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::NoteOn {
+                channel: 9,
+                note: 39,
+                velocity: 120,
+            },
+        );
+        assert!(!st.current.tracks.contains_key("clap"));
+
+        // Arm via MMC Record Strobe (06 06).
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::Mmc(MmcCommand::RecordStart),
+        );
+        assert!(st.recording);
+
+        // Pulse once: step 0 fired -> step_index=1, sub_tick=1 -> late hit quantizes to step 0.
+        st.tick_pulse(&sink);
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::NoteOn {
+                channel: 9,
+                note: 39,
+                velocity: 115,
+            },
+        );
+        assert_eq!(st.current.tracks["clap"][0], 115);
+
+        // Advance to sub_tick=4 -> early hit anticipates upcoming step 1.
+        st.tick_pulse(&sink);
+        st.tick_pulse(&sink);
+        st.tick_pulse(&sink);
+        assert_eq!(st.sub_tick, 4);
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::NoteOn {
+                channel: 9,
+                note: 52,
+                velocity: 88,
+            },
+        );
+        assert_eq!(st.current.tracks["zap"][1], 88);
+
+        // Disarm via MMC Record Exit (06 07).
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::Mmc(MmcCommand::RecordExit),
+        );
+        assert!(!st.recording);
     }
 }
