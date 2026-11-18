@@ -186,6 +186,16 @@ impl Pattern {
         track[idx] = vel;
     }
 
+    /// Toggle a step on/off (rest <-> normal hit) for interactive UI step editing.
+    pub fn toggle_step(&mut self, voice: &str, step_index: usize) {
+        let idx = step_index % self.steps.max(1);
+        let track = self
+            .tracks
+            .entry(voice.to_string())
+            .or_insert_with(|| vec![0; self.steps]);
+        track[idx] = if track[idx] > 0 { 0 } else { 90 };
+    }
+
     /// Return the hits `(voice, velocity)` at `step_index` (wrapped modulo `self.steps`).
     pub fn hits_at(&self, step_index: usize, muted: &HashSet<String>) -> Vec<(&str, u8)> {
         let idx = step_index % self.steps;

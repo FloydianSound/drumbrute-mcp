@@ -41,9 +41,9 @@ Each voice string accepts `16`, `32`, or `64` non-whitespace characters (shorter
 ## 3. HTTP & MCP Endpoints
 
 When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.0:8765`) serves:
-- `GET /` — Phone/DJ Web Controller (`src/ui.html`).
-- `GET /api/state` — JSON `SequencerSnapshot` (`playing`, `recording`, `roller_division`, `bpm`, `bar`, `step_in_bar`, `pattern_name`, `pattern_notation`, `clock_source`, `link_peers`, `midi_port`, `midi_in_port`, `muted_voices`).
-- `POST /api/control` — `{ "action": "play" | "stop" | "toggle_rec" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
+- `GET /` — Interactive DrumBrute Hardware Controller & DJ Web UI (`src/ui.html`: clock switcher `INT` / `LINK` / `DB→LINK`, `1/4–1/32` Roller touch strip, 16-step editor, `1×12` pads + `Type` toggles, and live MIDI monitor).
+- `GET /api/state` — JSON `SequencerSnapshot` (`playing`, `recording`, `roller_division`, `bpm`, `bar`, `step_in_bar`, `pattern_name`, `pattern_notation`, `clock_source`, `send_clock`, `link_peers`, `midi_port`, `midi_in_port`, `muted_voices`, `active_voices`, `recent_midi`).
+- `POST /api/control` — `{ "action": "play" | "stop" | "toggle_rec" | "set_clock_source" | "set_roller" | "trigger_voice" | "toggle_step" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
 - `POST /api/prompt` — `{ "prompt": "...", "transition": "fill_1bar" }` → forwards to `--llm-url` (`--llm-model`) and queues the returned pattern.
 - `POST /mcp` — Streamable HTTP JSON-RPC 2.0 MCP endpoint (same tools as `--mcp-stdio`).
 

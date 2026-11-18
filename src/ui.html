@@ -3,57 +3,199 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DrumBrute DJ Controller</title>
+  <title>DrumBrute DJ &amp; Hardware Controller</title>
   <style>
-    :root { --bg:#111318; --card:#1b1f27; --accent:#ff6b35; --ok:#2ec4b6; --txt:#edf2f4; --muted:#8d99ae; }
+    :root {
+      --bg:#0d0f14; --chassis:#1b1e25; --panel:#242832; --wood:#5c3d28;
+      --accent:#ff6b35; --ok:#2ec4b6; --rec:#ef4444; --play:#22c55e;
+      --txt:#edf2f4; --muted:#8d99ae; --led:#ff3b30;
+    }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--txt); padding:14px; max-width:680px; margin-inline:auto; }
-    h1 { font-size:1.15rem; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; }
-    .pill { font-size:0.78rem; padding:4px 10px; border-radius:999px; background:#262b36; color:var(--ok); }
-    .card { background:var(--card); border-radius:12px; padding:12px; margin-bottom:12px; }
+    body { margin:0; background:var(--bg); color:var(--txt); padding:14px; max-width:980px; margin-inline:auto; }
+    h1 { font-size:1.1rem; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+    .pill { font-size:0.78rem; padding:5px 11px; border-radius:999px; background:#232834; color:var(--ok); font-weight:600; }
+    .card { background:var(--chassis); border:1px solid #2b303d; border-radius:12px; padding:12px; margin-bottom:12px; }
     .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-    button { background:#2a303c; color:var(--txt); border:0; border-radius:8px; padding:10px 14px; font-weight:600; cursor:pointer; }
-    button.primary { background:var(--accent); color:#111; }
-    button.active { background:var(--ok); color:#111; }
-    textarea, select, input { width:100%; background:#111318; color:var(--txt); border:1px solid #303746; border-radius:8px; padding:10px; font-size:0.95rem; }
-    .grid { font-family:ui-monospace,monospace; font-size:0.82rem; line-height:1.45; white-space:pre; overflow-x:auto; color:#cbd5e1; }
-    .voices { display:grid; grid-template-columns:repeat(auto-fill,minmax(95px,1fr)); gap:6px; margin-top:8px; }
-    .vbtn { padding:7px 8px; font-size:0.78rem; }
-    .vbtn.muted { opacity:0.45; text-decoration:line-through; }
-    .status { font-size:0.82rem; color:var(--muted); margin-top:6px; }
+    button { background:#2b3140; color:var(--txt); border:1px solid #394052; border-radius:7px; padding:8px 12px; font-weight:600; cursor:pointer; font-size:0.82rem; }
+    button:hover { filter:brightness(1.12); }
+    button.active { background:var(--ok); color:#0b1116; border-color:var(--ok); }
+    button.primary { background:var(--accent); color:#111; border-color:var(--accent); }
+    button.rec-on { background:var(--rec); color:#fff; border-color:var(--rec); box-shadow:0 0 12px rgba(239,68,68,.55); }
+    button.play-on { background:var(--play); color:#09150e; border-color:var(--play); box-shadow:0 0 12px rgba(34,197,94,.45); }
+
+    /* DrumBrute Hardware Chassis Mockup */
+    .brute {
+      background:linear-gradient(180deg, #252933 0%, #1a1d24 100%);
+      border-left:10px solid var(--wood);
+      border-right:10px solid var(--wood);
+      border-top:2px solid #353b4a;
+      border-bottom:3px solid #101217;
+      border-radius:10px;
+      padding:14px;
+      margin-bottom:12px;
+      box-shadow:0 10px 28px rgba(0,0,0,.45);
+    }
+    .deck-top { display:grid; grid-template-columns:1.25fr 1fr; gap:12px; margin-bottom:12px; }
+    @media (max-width:740px) { .deck-top { grid-template-columns:1fr; } }
+    .box { background:#13161c; border:1px solid #323846; border-radius:8px; padding:10px; }
+    .box-label { font-size:0.68rem; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin-bottom:6px; display:flex; justify-content:space-between; }
+    .led-display {
+      font-family:ui-monospace,monospace; font-size:1.45rem; font-weight:700;
+      color:var(--led); background:#090b0e; border:1px solid #2b2f3a; border-radius:6px;
+      padding:6px 12px; min-width:86px; text-align:center; text-shadow:0 0 8px rgba(255,59,48,.5);
+    }
+    .sync-leds { display:flex; gap:8px; font-size:0.68rem; color:var(--muted); margin-left:auto; align-items:center; }
+    .sync-dot { display:inline-flex; align-items:center; gap:3px; }
+    .dot { width:7px; height:7px; border-radius:50%; background:#333a47; display:inline-block; }
+    .dot.on { background:#fff; box-shadow:0 0 6px #fff; }
+    .roller-strip { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; }
+    .rzone {
+      background:#1d222b; border:1px solid #3a4254; border-radius:5px; padding:12px 4px;
+      text-align:center; font-family:ui-monospace,monospace; font-size:0.78rem; color:#cbd5e1;
+      user-select:none; touch-action:none;
+    }
+    .rzone.lit { background:var(--accent); color:#111; border-color:var(--accent); font-weight:700; box-shadow:0 0 12px rgba(255,107,53,.55); }
+
+    /* 16-Step Horizontal Bar */
+    .steps { display:grid; grid-template-columns:repeat(16,minmax(0,1fr)); gap:4px; margin-bottom:12px; }
+    @media (max-width:740px) { .steps { grid-template-columns:repeat(8,minmax(0,1fr)); } }
+    .step-btn {
+      background:#2c3240; border:1px solid #40485c; border-radius:5px; padding:8px 2px 6px;
+      text-align:center; font-size:0.72rem; cursor:pointer; position:relative;
+    }
+    .step-btn.grp { border-left:2px solid #64748b; }
+    .step-btn.on { background:#3a4c6e; border-color:#60a5fa; color:#fff; }
+    .step-btn.now { box-shadow:inset 0 0 0 2px var(--accent), 0 0 8px rgba(255,107,53,.6); }
+    .step-led { width:6px; height:6px; border-radius:50%; margin:0 auto 3px; background:#151820; }
+    .step-btn.on .step-led { background:#60a5fa; box-shadow:0 0 5px #60a5fa; }
+    .step-btn.now .step-led { background:var(--accent); box-shadow:0 0 6px var(--accent); }
+
+    /* 1x12 Velocity Pad Row */
+    .pads { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:5px; }
+    @media (max-width:860px) { .pads { grid-template-columns:repeat(6,minmax(0,1fr)); } }
+    @media (max-width:480px) { .pads { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+    .pad-col { background:#151820; border:1px solid #2b313f; border-radius:6px; padding:5px 4px; display:flex; flex-direction:column; gap:4px; }
+    .pad-hdr { display:flex; justify-content:space-between; align-items:center; gap:2px; font-size:0.65rem; color:var(--muted); }
+    .type-btn { font-size:0.6rem; padding:2px 4px; border-radius:4px; background:#232834; color:#cbd5e1; border:1px solid #3a4254; }
+    .mute-mini { font-size:0.6rem; padding:2px 4px; border-radius:4px; background:#232834; color:#cbd5e1; border:1px solid #3a4254; }
+    .mute-mini.muted { background:#7f1d1d; color:#fecaca; border-color:#ef4444; }
+    .pad {
+      height:54px; border-radius:6px; background:#9ca3af; color:#111; font-size:0.7rem; font-weight:700;
+      border:2px solid #cbd5e1; display:flex; flex-direction:column; justify-content:center; align-items:center;
+      text-align:center; padding:2px; cursor:pointer; user-select:none;
+    }
+    .pad.focus { border-color:var(--ok); box-shadow:0 0 0 2px rgba(46,196,182,.35); }
+    .pad.hit { background:#ffb703; border-color:#fff; box-shadow:0 0 14px rgba(255,183,3,.8); }
+    .pad.muted { opacity:0.45; }
+    .pad small { font-size:0.58rem; opacity:0.72; font-weight:600; }
+
+    .two-col { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    @media (max-width:740px) { .two-col { grid-template-columns:1fr; } }
+    textarea, select { width:100%; background:#111318; color:var(--txt); border:1px solid #303746; border-radius:8px; padding:9px; font-size:0.9rem; }
+    .grid { font-family:ui-monospace,monospace; font-size:0.78rem; line-height:1.42; white-space:pre; overflow-x:auto; color:#cbd5e1; }
+    .midilog { font-family:ui-monospace,monospace; font-size:0.76rem; line-height:1.4; max-height:190px; overflow-y:auto; color:#cbd5e1; }
+    .midi-row { display:flex; gap:8px; border-bottom:1px solid #222733; padding:2px 0; }
+    .tag { font-weight:700; min-width:34px; }
+    .tag-IN { color:var(--ok); } .tag-OUT { color:var(--accent); } .tag-SYS { color:#93c5fd; } .tag-UI { color:#facc15; }
+    .status { font-size:0.8rem; color:var(--muted); margin-top:6px; }
   </style>
 </head>
 <body>
   <h1>
-    <span>DrumBrute DJ</span>
-    <span id="meta" class="pill">-- BPM · Bar 1</span>
+    <span>Arturia DrumBrute · Live Controller</span>
+    <span id="meta" class="pill">-- BPM · Bar 1.1</span>
   </h1>
 
   <div class="card">
-    <div class="row">
-      <button id="playBtn" class="primary" onclick="ctrl({action:'play'})">▶ Play</button>
-      <button onclick="ctrl({action:'stop'})">■ Stop</button>
-      <button id="recBtn" onclick="ctrl({action:'toggle_rec'})">● Rec</button>
-      <button onclick="ctrl({action:'revert'})">↩ Revert</button>
-      <button onclick="ctrl({action:'nudge_ms', delta_ms:-10})">-10ms</button>
-      <button onclick="ctrl({action:'nudge_ms', delta_ms:10})">+10ms</button>
-      <button onclick="ctrl({action:'bpm_delta', delta:-1})">-1 BPM</button>
-      <button onclick="ctrl({action:'bpm_delta', delta:1})">+1 BPM</button>
+    <div class="row" style="justify-content:space-between;">
+      <div class="row">
+        <span class="status" style="margin:0;">Clock Mode:</span>
+        <button id="clk-internal" onclick="ctrl({action:'set_clock_source', clock_source:'internal'})">INT</button>
+        <button id="clk-link" onclick="ctrl({action:'set_clock_source', clock_source:'link'})">LINK (Sync=USB)</button>
+        <button id="clk-drumbrute" onclick="ctrl({action:'set_clock_source', clock_source:'drumbrute'})">DB→LINK (Sync=INT)</button>
+      </div>
+      <span id="syncHint" class="status" style="margin:0;">--</span>
     </div>
   </div>
 
-  <div class="card">
-    <textarea id="prompt" rows="2" placeholder="Prompt next beat... e.g. 'driving 132bpm warehouse techno with rolling hats'"></textarea>
-    <div class="row" style="margin-top:8px;">
-      <select id="transition" style="flex:1;">
-        <option value="fill_1bar" selected>1-Bar Fill → Switch</option>
-        <option value="morph_4bars">4-Bar Progressive Morph</option>
-        <option value="next_bar">Clean Next Bar</option>
-        <option value="immediate">Immediate</option>
-      </select>
-      <button class="primary" onclick="sendPrompt()">Generate &amp; Queue</button>
+  <!-- Hardware Chassis Mockup -->
+  <div class="brute">
+    <div class="deck-top">
+      <div class="box">
+        <div class="box-label">
+          <span>Display &amp; Transport</span>
+          <span id="portInfo">USB MIDI</span>
+        </div>
+        <div class="row">
+          <div id="ledBpm" class="led-display">128.0</div>
+          <button id="recBtn" onclick="ctrl({action:'toggle_rec'})">● Rec</button>
+          <button onclick="ctrl({action:'stop'})">■ Stop</button>
+          <button id="playBtn" onclick="ctrl({action:'play'})">▶ Play</button>
+          <div class="sync-leds">
+            <span class="sync-dot"><i id="led-int" class="dot"></i>INT</span>
+            <span class="sync-dot"><i id="led-usb" class="dot"></i>USB</span>
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <button onclick="ctrl({action:'bpm_delta', delta:-1})">-1 BPM</button>
+          <button onclick="ctrl({action:'bpm_delta', delta:1})">+1 BPM</button>
+          <button onclick="ctrl({action:'nudge_ms', delta_ms:-10})">-10ms</button>
+          <button onclick="ctrl({action:'nudge_ms', delta_ms:10})">+10ms</button>
+          <button onclick="ctrl({action:'revert'})">↩ Revert</button>
+          <button onclick="ctrl({action:'unmute_all'})">Unmute All</button>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="box-label">
+          <span>Pattern Effects · Roller / Looper Strip</span>
+          <span id="rollState">OFF</span>
+        </div>
+        <div class="roller-strip">
+          <div id="rz-quarter" class="rzone" onpointerdown="roll(25)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/4<br><small>CC9=25</small></div>
+          <div id="rz-eighth" class="rzone" onpointerdown="roll(50)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/8<br><small>CC9=50</small></div>
+          <div id="rz-sixteenth" class="rzone" onpointerdown="roll(75)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/16<br><small>CC9=75</small></div>
+          <div id="rz-thirty_second" class="rzone" onpointerdown="roll(100)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/32<br><small>CC9=100</small></div>
+        </div>
+        <div class="status" style="margin-top:8px;">Hold a strip zone to stutter live · release for <code>0</code></div>
+      </div>
     </div>
-    <div id="promptStatus" class="status">Ready.</div>
+
+    <div class="box-label" style="margin-bottom:4px;">
+      <span>16-Step Sequencer (Focused Voice: <strong id="focusLabel" style="color:var(--ok);">kick1</strong>)</span>
+      <span>Click step to toggle hit</span>
+    </div>
+    <div id="steps" class="steps"></div>
+
+    <div class="box-label" style="margin-bottom:4px;">
+      <span>1×12 Velocity Pads (17 Analog Voices · Type toggles dual slots)</span>
+      <span>Click pad to play &amp; focus</span>
+    </div>
+    <div id="pads" class="pads"></div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <div class="box-label" style="margin-bottom:6px;">
+        <span>Live MIDI &amp; State Feed</span>
+        <span id="midiMeta">--</span>
+      </div>
+      <div id="midiLog" class="midilog"></div>
+    </div>
+
+    <div class="card">
+      <textarea id="prompt" rows="2" placeholder="Prompt next beat... e.g. 'driving 132bpm warehouse techno with rolling hats'"></textarea>
+      <div class="row" style="margin-top:8px;">
+        <select id="transition" style="flex:1;">
+          <option value="fill_1bar" selected>1-Bar Fill → Switch</option>
+          <option value="morph_4bars">4-Bar Progressive Morph</option>
+          <option value="next_bar">Clean Next Bar</option>
+          <option value="immediate">Immediate</option>
+        </select>
+        <button class="primary" onclick="sendPrompt()">Generate &amp; Queue</button>
+      </div>
+      <div id="promptStatus" class="status">Ready.</div>
+    </div>
   </div>
 
   <div class="card">
@@ -61,25 +203,47 @@
     <div id="grid" class="grid"></div>
   </div>
 
-  <div class="card">
-    <div class="row" style="justify-content:space-between;">
-      <span class="status" style="margin:0;">Tap to Mute / Unmute Voices</span>
-      <button style="padding:5px 10px;font-size:0.75rem;" onclick="ctrl({action:'unmute_all'})">Unmute All</button>
-    </div>
-    <div id="voices" class="voices"></div>
-  </div>
-
   <script>
-    const ALL_VOICES = [
-      "kick1","kick2","snare","clap","rim","claves",
-      "hat_closed","hat_open","conga_high","tom_high","conga_low",
-      "tom_low","cymbal","rev_cymbal","maracas","tambourine","zap"
+    const PAD_SLOTS = [
+      { voices: [['kick1','Kick 1',36]] },
+      { voices: [['kick2','Kick 2',37]] },
+      { voices: [['snare','Snare',38]] },
+      { voices: [['clap','Clap',39]] },
+      { voices: [['rim','Rim',40], ['claves','Claves',41]] },
+      { voices: [['hat_closed','Cl Hat',42]] },
+      { voices: [['hat_open','Op Hat',43]] },
+      { voices: [['conga_high','Conga H',44], ['tom_high','Tom Hi',45]] },
+      { voices: [['conga_low','Conga L',46], ['tom_low','Tom Lo',47]] },
+      { voices: [['cymbal','Cymbal',48], ['rev_cymbal','Rev Cym',49]] },
+      { voices: [['maracas','Maracas',50], ['tambourine','Tamb',51]] },
+      { voices: [['zap','Zap',52]] }
     ];
-    let currentMuted = new Set();
+    let slotTypeIdx = Array(12).fill(0);
+    let focusVoice = 'kick1';
+    let lastState = null;
+    let uiRollDown = false;
+
+    function activeSlotVoice(i) {
+      const slot = PAD_SLOTS[i].voices;
+      return slot[slotTypeIdx[i] % slot.length];
+    }
+
+    async function roll(val) {
+      uiRollDown = val > 0;
+      await ctrl({ action: 'set_roller', value: val });
+    }
+    async function rollRelease() {
+      if (uiRollDown) {
+        uiRollDown = false;
+        await ctrl({ action: 'set_roller', value: 0 });
+      }
+    }
 
     async function refresh() {
       const r = await fetch('/api/state');
       const s = await r.json();
+      lastState = s;
+
       const clockLabel = s.clock_source === 'internal'
         ? 'INT'
         : s.clock_source === 'link'
@@ -88,25 +252,126 @@
       const recLabel = s.recording ? ' · REC' : '';
       const rollLabel = s.roller_division ? ` · ROLL:${s.roller_division}` : '';
       document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${s.playing ? 'PLAYING' : 'STOPPED'} · ${clockLabel}${recLabel}${rollLabel}`;
-      const recBtn = document.getElementById('recBtn');
-      recBtn.className = s.recording ? 'primary' : '';
+      document.getElementById('ledBpm').textContent = s.bpm.toFixed(1);
       document.getElementById('patName').textContent = s.pattern_name;
       document.getElementById('queuedInfo').textContent = s.queued_pattern ? `(Next: ${s.queued_pattern})` : '';
+      document.getElementById('focusLabel').textContent = focusVoice;
+      document.getElementById('portInfo').textContent = s.midi_in_port ? '24:0 IN+OUT' : s.midi_port;
+      document.getElementById('midiMeta').textContent = `send_clock=${s.send_clock} · peers=${s.link_peers}`;
+
+      document.getElementById('recBtn').className = s.recording ? 'rec-on' : '';
+      document.getElementById('playBtn').className = s.playing ? 'play-on' : '';
+      document.getElementById('clk-internal').className = s.clock_source === 'internal' ? 'active' : '';
+      document.getElementById('clk-link').className = s.clock_source === 'link' ? 'active' : '';
+      document.getElementById('clk-drumbrute').className = s.clock_source === 'drumbrute' ? 'active' : '';
+
+      document.getElementById('led-int').className = 'dot' + (s.clock_source === 'drumbrute' ? ' on' : '');
+      document.getElementById('led-usb').className = 'dot' + (s.clock_source === 'link' ? ' on' : '');
+      document.getElementById('syncHint').textContent = s.clock_source === 'drumbrute'
+        ? 'Hardware Sync → INT (DrumBrute drives Link)'
+        : s.clock_source === 'link'
+          ? 'Hardware Sync → USB (Traktor / Link drives DrumBrute)'
+          : 'Internal Rust Clock (24 PPQN)';
+
+      document.getElementById('rollState').textContent = s.roller_division ? s.roller_division.toUpperCase() : 'OFF';
+      for (const z of ['quarter','eighth','sixteenth','thirty_second']) {
+        document.getElementById(`rz-${z}`).className = 'rzone' + (s.roller_division === z ? ' lit' : '');
+      }
+
+      renderSteps(s);
+      renderPads(s);
+      renderMidiLog(s.recent_midi || []);
+
       const lines = Object.entries(s.pattern_notation).map(([k,v]) => `${k.padEnd(11)} ${v}`);
       document.getElementById('grid').textContent = lines.join('\n') || '(empty)';
-      currentMuted = new Set(s.muted_voices);
-      renderVoices();
     }
 
-    function renderVoices() {
-      const el = document.getElementById('voices');
+    function renderSteps(s) {
+      const el = document.getElementById('steps');
+      const pat = (s.pattern_notation[focusVoice] || '................');
       el.innerHTML = '';
-      for (const v of ALL_VOICES) {
-        const b = document.createElement('button');
-        b.className = 'vbtn' + (currentMuted.has(v) ? ' muted' : '');
-        b.textContent = v;
-        b.onclick = () => ctrl({ action: 'toggle_mute', voice: v });
-        el.appendChild(b);
+      for (let i = 0; i < 16; i++) {
+        const ch = pat[i % pat.length] || '.';
+        const isOn = ch !== '.';
+        const isNow = s.playing && (s.step_in_bar === i + 1);
+        const btn = document.createElement('div');
+        btn.className = 'step-btn' + (i % 4 === 0 && i > 0 ? ' grp' : '') + (isOn ? ' on' : '') + (isNow ? ' now' : '');
+        btn.innerHTML = `<div class="step-led"></div>${i + 1}`;
+        btn.onclick = () => ctrl({ action: 'toggle_step', voice: focusVoice, step: i });
+        el.appendChild(btn);
+      }
+    }
+
+    function renderPads(s) {
+      const el = document.getElementById('pads');
+      const muted = new Set(s.muted_voices || []);
+      const active = new Set(s.active_voices || []);
+      el.innerHTML = '';
+      PAD_SLOTS.forEach((slot, i) => {
+        const [voice, label, note] = activeSlotVoice(i);
+        const col = document.createElement('div');
+        col.className = 'pad-col';
+
+        const hdr = document.createElement('div');
+        hdr.className = 'pad-hdr';
+        if (slot.voices.length > 1) {
+          const tb = document.createElement('button');
+          tb.className = 'type-btn';
+          tb.textContent = 'Type';
+          tb.onclick = () => {
+            slotTypeIdx[i] = (slotTypeIdx[i] + 1) % slot.voices.length;
+            focusVoice = activeSlotVoice(i)[0];
+            if (lastState) renderPads(lastState);
+            if (lastState) renderSteps(lastState);
+          };
+          hdr.appendChild(tb);
+        } else {
+          const sp = document.createElement('span');
+          sp.textContent = `#${note}`;
+          hdr.appendChild(sp);
+        }
+
+        const mb = document.createElement('button');
+        mb.className = 'mute-mini' + (muted.has(voice) ? ' muted' : '');
+        mb.textContent = 'M';
+        mb.onclick = () => ctrl({ action: 'toggle_mute', voice });
+        hdr.appendChild(mb);
+        col.appendChild(hdr);
+
+        const pad = document.createElement('div');
+        pad.className = 'pad'
+          + (focusVoice === voice ? ' focus' : '')
+          + (active.has(voice) ? ' hit' : '')
+          + (muted.has(voice) ? ' muted' : '');
+        pad.innerHTML = `<span>${label}</span><small>#${note}</small>`;
+        pad.onclick = () => {
+          focusVoice = voice;
+          ctrl({ action: 'trigger_voice', voice, velocity: 110 });
+        };
+        col.appendChild(pad);
+        el.appendChild(col);
+      });
+    }
+
+    function renderMidiLog(entries) {
+      const el = document.getElementById('midiLog');
+      el.innerHTML = '';
+      for (const e of [...entries].reverse()) {
+        const row = document.createElement('div');
+        row.className = 'midi-row';
+        const tag = document.createElement('span');
+        tag.className = `tag tag-${e.dir}`;
+        tag.textContent = e.dir;
+        const stp = document.createElement('span');
+        stp.style.cssText = 'color:var(--muted);min-width:34px;';
+        stp.textContent = e.step;
+        const msg = document.createElement('span');
+        msg.textContent = e.summary;
+        row.append(tag, stp, msg);
+        el.appendChild(row);
+      }
+      if (!entries.length) {
+        el.innerHTML = '<div class="status" style="margin:0;">Waiting for MIDI or UI events...</div>';
       }
     }
 
@@ -140,7 +405,7 @@
     }
 
     refresh();
-    setInterval(refresh, 800);
+    setInterval(refresh, 250);
   </script>
 </body>
 </html>

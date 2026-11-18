@@ -1,6 +1,6 @@
 use crate::drumbrute::{Pattern, PatternMode, TransitionMode, VOICES};
 use crate::mcp::{JsonRpcRequest, handle_rpc};
-use crate::sequencer::SequencerHandle;
+use crate::sequencer::{ClockSource, SequencerHandle};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json};
@@ -52,6 +52,10 @@ struct ControlReq {
     delta_ms: Option<i64>,
     delta: Option<f64>,
     voice: Option<String>,
+    clock_source: Option<ClockSource>,
+    value: Option<u8>,
+    velocity: Option<u8>,
+    step: Option<usize>,
 }
 
 async fn api_control(
@@ -63,6 +67,28 @@ async fn api_control(
         "stop" => app.seq.stop(),
         "toggle_rec" => {
             app.seq.toggle_recording();
+        }
+        "set_clock_source" => {
+            let Some(src) = req.clock_source else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "missing 'clock_source'" })),
+                );
+            };
+            if let Err(e) = app.seq.set_clock_source(src) {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+            }
+        }
+        "set_roller" => app.seq.set_roller_cc(req.value.unwrap_or(0)),
+        "trigger_voice" => {
+            if let Some(v) = req.voice {
+                app.seq.trigger_voice(&v, req.velocity.unwrap_or(110));
+            }
+        }
+        "toggle_step" => {
+            if let (Some(v), Some(step)) = (req.voice, req.step) {
+                app.seq.toggle_step(&v, step);
+            }
         }
         "revert" => {
             let mut st = app.seq.state.lock().unwrap();
