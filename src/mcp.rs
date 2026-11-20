@@ -1,4 +1,4 @@
-use crate::drumbrute::{Pattern, PatternMode, TransitionMode, VOICES};
+use crate::drumbrute::{Pattern, PatternMode, TimeDivision, TransitionMode, VOICES};
 use crate::sequencer::SequencerHandle;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -154,7 +154,27 @@ fn exec_queue_pattern(seq: &SequencerHandle, args: &Value) -> Result<Value, Stri
         .map_err(|e| format!("invalid 'mode': {e}"))?
         .unwrap_or(PatternMode::Replace);
 
-    let pattern = Pattern::from_notation(name, &voices, steps)?;
+    let mut pattern = Pattern::from_notation(name, &voices, steps)?;
+    if let Some(swing) = args.get("swing").and_then(|v| v.as_u64()) {
+        pattern.swing = (swing as u8).clamp(50, 75);
+    }
+    if let Some(rand) = args.get("randomness").and_then(|v| v.as_u64()) {
+        pattern.randomness = (rand as u8).min(100);
+    }
+    if let Some(div_val) = args.get("time_division") {
+        pattern.time_division = serde_json::from_value::<TimeDivision>(div_val.clone())
+            .map_err(|e| format!("invalid 'time_division': {e}"))?;
+    }
+    if let Some(poly) = args.get("polyrhythm").and_then(|v| v.as_bool()) {
+        pattern.polyrhythm = poly;
+    }
+    if let Some(vl_val) = args.get("voice_lengths") {
+        let vl: BTreeMap<String, usize> = serde_json::from_value(vl_val.clone())
+            .map_err(|e| format!("invalid 'voice_lengths': {e}"))?;
+        for (voice, len) in vl {
+            pattern.set_voice_last_step(&voice, len)?;
+        }
+    }
     if let Some(bpm) = args.get("bpm").and_then(|v| v.as_f64()) {
         seq.set_bpm(bpm);
     }
@@ -181,6 +201,7 @@ fn exec_transport(seq: &SequencerHandle, args: &Value) -> Result<Value, String> 
 
     match action {
         "play" => seq.play(),
+        "pause" => seq.pause(),
         "stop" => seq.stop(),
         "set_bpm" => {
             let bpm = args
@@ -214,6 +235,9 @@ fn exec_mute_voices(seq: &SequencerHandle, args: &Value) -> Result<Value, String
     if args.get("clear_all").and_then(|v| v.as_bool()) == Some(true) {
         st.muted.clear();
     }
+    if args.get("clear_solo").and_then(|v| v.as_bool()) == Some(true) {
+        st.soloed.clear();
+    }
     if let Some(arr) = args.get("mute").and_then(|v| v.as_array()) {
         for v in arr.iter().filter_map(|x| x.as_str()) {
             st.muted.insert(v.to_string());
@@ -222,6 +246,16 @@ fn exec_mute_voices(seq: &SequencerHandle, args: &Value) -> Result<Value, String
     if let Some(arr) = args.get("unmute").and_then(|v| v.as_array()) {
         for v in arr.iter().filter_map(|x| x.as_str()) {
             st.muted.remove(v);
+        }
+    }
+    if let Some(arr) = args.get("solo").and_then(|v| v.as_array()) {
+        for v in arr.iter().filter_map(|x| x.as_str()) {
+            st.soloed.insert(v.to_string());
+        }
+    }
+    if let Some(arr) = args.get("unsolo").and_then(|v| v.as_array()) {
+        for v in arr.iter().filter_map(|x| x.as_str()) {
+            st.soloed.remove(v);
         }
     }
     drop(st);
@@ -233,7 +267,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "get_state",
-            "description": "Get current DrumBrute sequencer BPM, bar/step position, active pattern in compact X/x/o/. notation, muted voices, and all 17 available DrumBrute voices.",
+            "description": "Get current DrumBrute sequencer BPM, bar/step position, active pattern in compact X/x/o/. notation, muted/soloed voices, swing/randomness/polyrhythm/time_division, and all 17 available DrumBrute voices.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -249,7 +283,7 @@ pub fn tool_definitions() -> Value {
                     "voices": {
                         "type": "object",
                         "additionalProperties": { "type": "string" },
-                        "description": "Map of DrumBrute voice name (e.g. kick1, snare, clap, hat_closed, hat_open, fm_drum, zap) to 16/32/64-char step string"
+                        "description": "Map of DrumBrute voice name (e.g. kick1, snare, clap, hat_closed, hat_open, zap) to 16/32/64-char step string"
                     },
                     "steps": { "type": "integer", "enum": [16, 32, 48, 64] },
                     "transition": {
@@ -262,18 +296,29 @@ pub fn tool_definitions() -> Value {
                         "enum": ["replace", "layer"],
                         "default": "replace"
                     },
-                    "bpm": { "type": "number", "description": "Optional BPM update (40-240)" }
+                    "bpm": { "type": "number", "description": "Optional BPM update (40-240)" },
+                    "swing": { "type": "integer", "minimum": 50, "maximum": 75 },
+                    "randomness": { "type": "integer", "minimum": 0, "maximum": 100 },
+                    "time_division": {
+                        "type": "string",
+                        "enum": ["eighth", "eighth_triplet", "sixteenth", "sixteenth_triplet", "thirty_second"]
+                    },
+                    "polyrhythm": { "type": "boolean" },
+                    "voice_lengths": {
+                        "type": "object",
+                        "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 64 }
+                    }
                 },
                 "required": ["voices"]
             }
         },
         {
             "name": "transport",
-            "description": "Control sequencer playback, BPM, phase nudge (for beatmatching), or revert to the previous pattern.",
+            "description": "Control sequencer playback, pause/continue, BPM, phase nudge (for beatmatching), or revert to the previous pattern.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["play", "stop", "set_bpm", "nudge_ms", "revert"] },
+                    "action": { "type": "string", "enum": ["play", "pause", "stop", "set_bpm", "nudge_ms", "revert"] },
                     "bpm": { "type": "number" },
                     "delta_ms": { "type": "integer" }
                 },
@@ -282,13 +327,16 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "mute_voices",
-            "description": "Mute or unmute individual DrumBrute voices live without changing the pattern.",
+            "description": "Mute, unmute, solo, or unsolo individual DrumBrute voices live without changing the pattern.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "mute": { "type": "array", "items": { "type": "string" } },
                     "unmute": { "type": "array", "items": { "type": "string" } },
-                    "clear_all": { "type": "boolean" }
+                    "clear_all": { "type": "boolean" },
+                    "solo": { "type": "array", "items": { "type": "string" } },
+                    "unsolo": { "type": "array", "items": { "type": "string" } },
+                    "clear_solo": { "type": "boolean" }
                 }
             }
         }
@@ -356,6 +404,10 @@ mod tests {
                 "arguments": {
                     "name": "berlin_dub",
                     "transition": "fill_1bar",
+                    "swing": 62,
+                    "time_division": "eighth_triplet",
+                    "polyrhythm": true,
+                    "voice_lengths": { "hat_closed": 7 },
                     "voices": {
                         "kick1": "X...X...X...X...",
                         "hat_closed": "x.o.x.o.x.o.x.o."
@@ -365,6 +417,26 @@ mod tests {
         };
         let call_resp = handle_rpc(&seq, call_req).unwrap();
         assert_eq!(call_resp.result.unwrap()["isError"], false);
-        assert_eq!(seq.snapshot().pattern_name, "berlin_dub");
+        let snap = seq.snapshot();
+        assert_eq!(snap.pattern_name, "berlin_dub");
+        assert_eq!(snap.swing, 62);
+        assert_eq!(snap.time_division, TimeDivision::EighthTriplet);
+        assert!(snap.polyrhythm);
+        assert_eq!(snap.voice_lengths.get("hat_closed"), Some(&7));
+
+        let solo_req = JsonRpcRequest {
+            jsonrpc: Some("2.0".into()),
+            id: Some(json!(3)),
+            method: "tools/call".into(),
+            params: json!({
+                "name": "mute_voices",
+                "arguments": { "solo": ["kick1"] }
+            }),
+        };
+        assert_eq!(
+            handle_rpc(&seq, solo_req).unwrap().result.unwrap()["isError"],
+            false
+        );
+        assert_eq!(seq.snapshot().soloed_voices, vec!["kick1".to_string()]);
     }
 }

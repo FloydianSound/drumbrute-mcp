@@ -1,4 +1,6 @@
-use crate::drumbrute::{DrumMap, Pattern, PatternMode, TransitionMode};
+use crate::drumbrute::{
+    DrumMap, Pattern, PatternMode, PatternStore, Song, TimeDivision, TransitionMode, VOICES,
+};
 use crate::link::LinkBridge;
 use crate::midi::{MidiClockMsg, MidiClockTracker, MidiInputMsg, MidiSink, MmcCommand};
 use crate::sysex::{
@@ -12,6 +14,52 @@ use std::time::{Duration, Instant};
 
 const MAX_MIDI_LOG: usize = 16;
 const LIVE_FLASH_WINDOW: Duration = Duration::from_millis(120);
+const DEFAULT_RNG_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+pub fn swing_delay_pulses(swing: u8, pps: u8) -> u8 {
+    (((swing.clamp(50, 75) - 50) as u32 * pps as u32 + 25) / 50)
+        .min(pps.saturating_sub(1) as u32) as u8
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepRepeatState {
+    pub length: usize,
+    pub anchor_step: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone)]
+struct PendingSwungHit {
+    voice: String,
+    channel: u8,
+    note: u8,
+    velocity: u8,
+    pulses_left: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveSongEntry {
+    pub pattern: Pattern,
+    pub bars: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveSong {
+    pub name: String,
+    pub entries: Vec<ActiveSongEntry>,
+    pub current_index: usize,
+    pub bars_remaining: u16,
+    pub loop_song: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActiveSongSnapshot {
+    pub name: String,
+    pub entry_index: usize,
+    pub total_entries: usize,
+    pub bars_remaining: u16,
+    pub loop_song: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MidiLogEntry {
@@ -70,6 +118,7 @@ pub struct QueuedTransition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequencerSnapshot {
     pub playing: bool,
+    pub paused: bool,
     pub recording: bool,
     pub roller_division: Option<RollerDivision>,
     pub bpm: f64,
@@ -79,10 +128,23 @@ pub struct SequencerSnapshot {
     pub pattern_name: String,
     pub pattern_steps: usize,
     pub pattern_notation: BTreeMap<String, String>,
+    pub time_division: TimeDivision,
+    pub swing: u8,
+    pub randomness: u8,
+    pub polyrhythm: bool,
+    pub voice_lengths: BTreeMap<String, usize>,
+    pub voice_swing: BTreeMap<String, u8>,
+    pub voice_randomness: BTreeMap<String, u8>,
+    pub voice_steps: BTreeMap<String, usize>,
+    pub step_repeat_len: Option<usize>,
+    pub accent_paint: bool,
+    pub active_song: Option<ActiveSongSnapshot>,
+    pub patch_sheet: BTreeMap<String, f32>,
     pub has_previous: bool,
     pub queued_pattern: Option<String>,
     pub queued_transition: Option<TransitionMode>,
     pub muted_voices: Vec<String>,
+    pub soloed_voices: Vec<String>,
     pub active_voices: Vec<String>,
     pub midi_port: String,
     pub clock_source: ClockSource,
@@ -98,6 +160,7 @@ pub struct SequencerSnapshot {
 
 pub struct SequencerState {
     pub playing: bool,
+    pub paused: bool,
     pub recording: bool,
     pub roller: Option<RollerDivision>,
     pub roller_cc: u8,
@@ -106,23 +169,32 @@ pub struct SequencerState {
     pub send_clock: bool,
     pub bpm: f64,
     pub step_index: usize,
+    pub total_steps: u64,
     pub sub_tick: u8,
     pub bar_count: u64,
     pub current: Pattern,
     pub previous: Option<Pattern>,
     pub queued: Option<QueuedTransition>,
     pub muted: HashSet<String>,
+    pub soloed: HashSet<String>,
+    pub step_repeat: Option<StepRepeatState>,
+    pub accent_paint: bool,
+    pub active_song: Option<ActiveSong>,
     pub drum_map: DrumMap,
     pub hardware: HardwareConfig,
     pub pending_nudge_ms: i64,
     active_notes: Vec<(u8, u8)>,
+    pending_swung_hits: Vec<PendingSwungHit>,
     last_played_step: Option<usize>,
+    last_played_total_steps: Option<u64>,
     current_step_hits: Vec<(String, u8)>,
     last_nonempty_hits: Vec<(String, u8)>,
     live_flash_hits: Vec<(String, Instant)>,
     roller_hits: Vec<(String, u8)>,
     roller_pulse: u32,
     recent_midi: VecDeque<MidiLogEntry>,
+    rng_state: u64,
+    tap_times: VecDeque<Instant>,
 }
 
 impl SequencerState {
@@ -139,6 +211,7 @@ impl SequencerState {
     ) -> Self {
         Self {
             playing: false,
+            paused: false,
             recording: false,
             roller: None,
             roller_cc: 9,
@@ -147,24 +220,89 @@ impl SequencerState {
             send_clock,
             bpm: bpm.clamp(40.0, 240.0),
             step_index: 0,
+            total_steps: 0,
             sub_tick: 0,
             bar_count: 0,
             current: Pattern::default(),
             previous: None,
             queued: None,
             muted: HashSet::new(),
+            soloed: HashSet::new(),
+            step_repeat: None,
+            accent_paint: false,
+            active_song: None,
             drum_map,
             hardware: HardwareConfig::default(),
             pending_nudge_ms: 0,
             active_notes: Vec::new(),
+            pending_swung_hits: Vec::new(),
             last_played_step: None,
+            last_played_total_steps: None,
             current_step_hits: Vec::new(),
             last_nonempty_hits: Vec::new(),
             live_flash_hits: Vec::new(),
             roller_hits: Vec::new(),
             roller_pulse: 0,
             recent_midi: VecDeque::with_capacity(MAX_MIDI_LOG),
+            rng_state: DEFAULT_RNG_SEED,
+            tap_times: VecDeque::with_capacity(4),
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_rng_seed(&mut self, seed: u64) {
+        self.rng_state = seed;
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.rng_state = self.rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.rng_state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+
+    pub fn is_voice_audible(&self, voice: &str) -> bool {
+        if !self.soloed.is_empty() {
+            self.soloed.contains(voice)
+        } else {
+            !self.muted.contains(voice)
+        }
+    }
+
+    pub fn tap_tempo_at(&mut self, now: Instant) -> Option<f64> {
+        let window = self
+            .hardware
+            .values
+            .get(&0x12)
+            .copied()
+            .filter(|&v| matches!(v, 2..=4))
+            .unwrap_or(4) as usize;
+        if let Some(&last) = self.tap_times.back()
+            && now.duration_since(last) > Duration::from_millis(2500)
+        {
+            self.tap_times.clear();
+        }
+        self.tap_times.push_back(now);
+        while self.tap_times.len() > window {
+            self.tap_times.pop_front();
+        }
+        if self.tap_times.len() >= 2 {
+            let first = *self.tap_times.front().unwrap();
+            let last = *self.tap_times.back().unwrap();
+            let spans = (self.tap_times.len() - 1) as f64;
+            let avg_secs = last.duration_since(first).as_secs_f64() / spans;
+            if avg_secs > 0.05 {
+                let raw = (60.0 / avg_secs).clamp(40.0, 240.0);
+                self.bpm = (raw * 10.0).round() / 10.0;
+                return Some(self.bpm);
+            }
+        }
+        None
     }
 
     pub fn record_live_flash(&mut self, voice: &str) {
@@ -219,6 +357,8 @@ impl SequencerState {
     ) -> SequencerSnapshot {
         let mut muted_voices: Vec<String> = self.muted.iter().cloned().collect();
         muted_voices.sort();
+        let mut soloed_voices: Vec<String> = self.soloed.iter().cloned().collect();
+        soloed_voices.sort();
         let now = Instant::now();
         let mut active_voices: Vec<String> = Vec::new();
         if self.playing {
@@ -233,13 +373,36 @@ impl SequencerState {
                 active_voices.push(v.clone());
             }
         }
-        let display_step = if self.playing {
+        let display_step = if self.playing || self.paused {
             self.last_played_step.unwrap_or(self.step_index)
         } else {
             self.step_index
         } % self.current.steps.max(1);
+        let ref_total = if self.playing || self.paused {
+            self.last_played_total_steps.unwrap_or(self.total_steps)
+        } else {
+            self.total_steps
+        };
+        let mut voice_steps = BTreeMap::new();
+        for &(voice, _) in VOICES {
+            let len = self.current.effective_voice_length(voice);
+            let vs = if self.step_repeat.is_none() && self.current.polyrhythm {
+                (ref_total as usize) % len
+            } else {
+                display_step % len
+            };
+            voice_steps.insert(voice.to_string(), vs);
+        }
+        let active_song = self.active_song.as_ref().map(|s| ActiveSongSnapshot {
+            name: s.name.clone(),
+            entry_index: s.current_index,
+            total_entries: s.entries.len(),
+            bars_remaining: s.bars_remaining,
+            loop_song: s.loop_song,
+        });
         SequencerSnapshot {
             playing: self.playing,
+            paused: self.paused,
             recording: self.recording,
             roller_division: self.roller,
             bpm: self.bpm,
@@ -249,10 +412,23 @@ impl SequencerState {
             pattern_name: self.current.name.clone(),
             pattern_steps: self.current.steps,
             pattern_notation: self.current.to_notation(),
+            time_division: self.current.time_division,
+            swing: self.current.swing,
+            randomness: self.current.randomness,
+            polyrhythm: self.current.polyrhythm,
+            voice_lengths: self.current.voice_lengths.clone(),
+            voice_swing: self.current.voice_swing.clone(),
+            voice_randomness: self.current.voice_randomness.clone(),
+            voice_steps,
+            step_repeat_len: self.step_repeat.map(|sr| sr.length),
+            accent_paint: self.accent_paint,
+            active_song,
+            patch_sheet: self.current.patch_sheet.clone(),
             has_previous: self.previous.is_some(),
             queued_pattern: self.queued.as_ref().map(|q| q.target.name.clone()),
             queued_transition: self.queued.as_ref().map(|q| q.mode),
             muted_voices,
+            soloed_voices,
             active_voices,
             midi_port: midi_port.to_string(),
             clock_source: self.clock_source,
@@ -273,22 +449,59 @@ impl SequencerState {
             return false;
         }
         self.playing = true;
+        self.paused = false;
         self.step_index = 0;
+        self.total_steps = 0;
         self.last_played_step = None;
+        self.last_played_total_steps = None;
         self.sub_tick = 0;
         self.bar_count = 0;
+        self.pending_swung_hits.clear();
+        true
+    }
+
+    /// Pause playback in place without rewinding bar/step counters.
+    pub fn pause_playback(&mut self, sink: &dyn MidiSink) -> bool {
+        if !self.playing {
+            return false;
+        }
+        self.playing = false;
+        self.paused = true;
+        self.pending_swung_hits.clear();
+        self.flush_note_offs(sink);
+        true
+    }
+
+    /// Resume playback from the current paused position.
+    pub fn continue_playback(&mut self) -> bool {
+        if self.playing {
+            return false;
+        }
+        self.playing = true;
+        self.paused = false;
         true
     }
 
     /// Stop playback and rewind back to bar 1, step 1.
     pub fn stop_playback(&mut self, sink: &dyn MidiSink) -> bool {
-        let changed = self.playing || self.step_index > 0 || self.bar_count > 0;
+        let changed = self.playing
+            || self.paused
+            || self.step_index > 0
+            || self.bar_count > 0
+            || self.total_steps > 0
+            || self.active_song.is_some();
         self.playing = false;
+        self.paused = false;
         self.step_index = 0;
+        self.total_steps = 0;
         self.last_played_step = None;
+        self.last_played_total_steps = None;
         self.sub_tick = 0;
         self.bar_count = 0;
         self.roller = None;
+        self.step_repeat = None;
+        self.active_song = None;
+        self.pending_swung_hits.clear();
         self.current_step_hits.clear();
         self.flush_note_offs(sink);
         changed
@@ -330,27 +543,77 @@ impl SequencerState {
     }
 
     fn begin_step(&mut self) {
-        let step_in_bar = self.step_index % 16;
-        if step_in_bar == 0 {
-            if self.step_index > 0 {
+        if self.total_steps % 16 == 0 {
+            if self.total_steps > 0 {
                 self.bar_count += 1;
+                if self.queued.is_none() {
+                    self.advance_active_song();
+                }
             }
             self.advance_bar_transition();
         }
     }
 
-    fn finish_step(&mut self) {
-        self.step_index = (self.step_index + 1) % self.current.steps.max(16);
+    fn advance_active_song(&mut self) {
+        let Some(mut song) = self.active_song.take() else {
+            return;
+        };
+        if song.entries.is_empty() {
+            return;
+        }
+        if song.bars_remaining > 1 {
+            song.bars_remaining -= 1;
+            self.active_song = Some(song);
+            return;
+        }
+        let next_idx = song.current_index + 1;
+        let resolved_idx = if next_idx < song.entries.len() {
+            Some(next_idx)
+        } else if song.loop_song {
+            Some(0)
+        } else {
+            None
+        };
+        let Some(idx) = resolved_idx else {
+            self.push_midi_log("SYS", format!("Song '{}' finished", song.name));
+            return;
+        };
+        song.current_index = idx;
+        song.bars_remaining = song.entries[idx].bars.max(1);
+        let next_pat = song.entries[idx].pattern.clone();
+        let pat_name = next_pat.name.clone();
+        self.previous = Some(self.current.clone());
+        self.current = next_pat;
+        self.step_index = 0;
+        self.push_midi_log("SYS", format!("Song '{}' -> '{}'", song.name, pat_name));
+        self.active_song = Some(song);
     }
 
-    /// Advance one 24-PPQN pulse, triggering steps or quantized Roller stutters.
-    /// Returns `true` when visible UI state changed (step tick or Roller hit/release).
+    fn finish_step(&mut self) {
+        self.step_index = (self.step_index + 1) % self.current.steps.max(16);
+        self.total_steps = self.total_steps.wrapping_add(1);
+    }
+
+    /// Advance one 24-PPQN pulse, triggering steps, swung notes, or quantized Roller stutters.
+    /// Returns `true` when visible UI state changed (step tick, swung note, or Roller hit/release).
     pub fn tick_pulse(&mut self, sink: &dyn MidiSink) -> bool {
+        let pps = self.current.time_division.pulses_per_step();
+        let gate_pulse = (pps / 2).max(1);
+
         if let Some(div) = self.roller {
             let mut notify = false;
             if self.sub_tick == 0 {
                 self.begin_step();
-                self.last_played_step = Some(self.step_index % self.current.steps.max(1));
+                let steps = self.current.steps.max(1);
+                let play_step = if let Some(ref mut sr) = self.step_repeat {
+                    let s = (sr.anchor_step + (sr.offset % sr.length.max(1))) % steps;
+                    sr.offset = sr.offset.wrapping_add(1);
+                    s
+                } else {
+                    self.step_index % steps
+                };
+                self.last_played_step = Some(play_step);
+                self.last_played_total_steps = Some(self.total_steps);
                 self.finish_step();
                 notify = true;
             }
@@ -361,7 +624,7 @@ impl SequencerState {
                 let ch = self.drum_map.channel;
                 let mut active = Vec::new();
                 for (voice, vel) in &self.roller_hits {
-                    if !self.muted.contains(voice)
+                    if self.is_voice_audible(voice)
                         && let Some(note) = self.drum_map.note_for(voice)
                     {
                         sink.send_note_on(ch, note, *vel);
@@ -377,7 +640,7 @@ impl SequencerState {
                 notify = true;
             }
             self.roller_pulse = self.roller_pulse.wrapping_add(1);
-            self.sub_tick = (self.sub_tick + 1) % 6;
+            self.sub_tick = (self.sub_tick + 1) % pps;
             return notify;
         }
 
@@ -385,10 +648,34 @@ impl SequencerState {
         if self.sub_tick == 0 {
             self.tick_step(sink);
             notify = true;
-        } else if self.sub_tick == 3 {
-            self.flush_note_offs(sink);
+        } else {
+            if self.sub_tick == gate_pulse {
+                self.flush_note_offs(sink);
+            }
+            if !self.pending_swung_hits.is_empty() {
+                let mut ready = Vec::new();
+                let mut remaining = Vec::new();
+                for mut hit in self.pending_swung_hits.drain(..) {
+                    hit.pulses_left = hit.pulses_left.saturating_sub(1);
+                    if hit.pulses_left == 0 {
+                        ready.push(hit);
+                    } else {
+                        remaining.push(hit);
+                    }
+                }
+                self.pending_swung_hits = remaining;
+                if !ready.is_empty() {
+                    for hit in ready {
+                        sink.send_note_on(hit.channel, hit.note, hit.velocity);
+                        self.active_notes.push((hit.channel, hit.note));
+                        self.current_step_hits.push((hit.voice, hit.velocity));
+                    }
+                    self.last_nonempty_hits = self.current_step_hits.clone();
+                    notify = true;
+                }
+            }
         }
-        self.sub_tick = (self.sub_tick + 1) % 6;
+        self.sub_tick = (self.sub_tick + 1) % pps;
         notify
     }
 
@@ -413,7 +700,8 @@ impl SequencerState {
         }
         let voice = self.drum_map.voice_for_note(channel, note)?.to_string();
         let steps = self.current.steps.max(16);
-        let target_step = if self.playing && matches!(self.sub_tick, 1 | 2) {
+        let pps = self.current.time_division.pulses_per_step();
+        let target_step = if self.playing && self.sub_tick > 0 && self.sub_tick < pps / 2 {
             (self.step_index + steps - 1) % steps
         } else {
             self.step_index % steps
@@ -422,28 +710,102 @@ impl SequencerState {
         Some((voice, target_step))
     }
 
-    /// Advance one 16th-note step, firing MIDI NoteOn events and handling bar transitions.
+    /// Advance one sequencer step, firing unswung MIDI NoteOn events and scheduling swung hits.
     pub fn tick_step(&mut self, sink: &dyn MidiSink) {
         self.flush_note_offs(sink);
+        self.pending_swung_hits.clear();
         self.begin_step();
-        self.last_played_step = Some(self.step_index % self.current.steps.max(1));
 
-        let hits: Vec<(String, u8)> = self
+        let steps = self.current.steps.max(1);
+        let pps = self.current.time_division.pulses_per_step();
+        let play_step = if let Some(ref mut sr) = self.step_repeat {
+            let s = (sr.anchor_step + (sr.offset % sr.length.max(1))) % steps;
+            sr.offset = sr.offset.wrapping_add(1);
+            s
+        } else {
+            self.step_index % steps
+        };
+        self.last_played_step = Some(play_step);
+        self.last_played_total_steps = Some(self.total_steps);
+
+        let is_odd_step = (play_step % 2) == 1;
+        let use_poly = self.step_repeat.is_none() && self.current.polyrhythm;
+        let total_steps = self.total_steps as usize;
+
+        let candidates: Vec<(String, u8, u8, u8)> = self
             .current
-            .hits_at(self.step_index, &self.muted)
-            .into_iter()
-            .map(|(v, vel)| (v.to_string(), vel))
+            .tracks
+            .iter()
+            .filter(|(voice, _)| self.is_voice_audible(voice))
+            .map(|(voice, vels)| {
+                let idx = if use_poly {
+                    let len = self.current.effective_voice_length(voice);
+                    total_steps % len
+                } else {
+                    play_step % steps
+                };
+                let base_vel = vels.get(idx).copied().unwrap_or(0);
+                let swing = self.current.effective_swing(voice);
+                let rand = self.current.effective_randomness(voice);
+                (voice.clone(), base_vel, swing, rand)
+            })
             .collect();
-        self.current_step_hits = hits.clone();
-        if !hits.is_empty() {
-            self.last_nonempty_hits = hits.clone();
-        }
+
         let ch = self.drum_map.channel;
-        for (voice, vel) in &hits {
-            if let Some(note) = self.drum_map.note_for(voice) {
-                sink.send_note_on(ch, note, *vel);
-                self.active_notes.push((ch, note));
+        let mut fired_hits = Vec::new();
+        for (voice, base_vel, swing, r) in candidates {
+            let vel = if r == 0 {
+                base_vel
+            } else {
+                let rf = r as f64 / 100.0;
+                let roll = self.next_f64();
+                if base_vel > 0 {
+                    if roll < rf * 0.45 {
+                        0
+                    } else {
+                        let max_jit = (r as f64 * 0.35).round() as i32;
+                        let delta = if max_jit > 0 {
+                            ((self.next_u64() % (2 * max_jit as u64 + 1)) as i32) - max_jit
+                        } else {
+                            0
+                        };
+                        (base_vel as i32 + delta).clamp(20, 127) as u8
+                    }
+                } else if roll < rf * 0.25 {
+                    35 + (self.next_u64() % 61) as u8
+                } else {
+                    0
+                }
+            };
+            if vel == 0 {
+                continue;
             }
+            let Some(note) = self.drum_map.note_for(&voice) else {
+                continue;
+            };
+            let delay = if is_odd_step {
+                swing_delay_pulses(swing, pps)
+            } else {
+                0
+            };
+            if delay == 0 {
+                sink.send_note_on(ch, note, vel);
+                self.active_notes.push((ch, note));
+                fired_hits.push((voice, vel));
+            } else {
+                self.pending_swung_hits.push(PendingSwungHit {
+                    voice,
+                    channel: ch,
+                    note,
+                    velocity: vel,
+                    pulses_left: delay,
+                });
+            }
+        }
+
+        self.current_step_hits = fired_hits.clone();
+        if !fired_hits.is_empty() {
+            self.last_nonempty_hits = fired_hits;
         }
 
         self.finish_step();
@@ -577,10 +939,47 @@ impl SequencerHandle {
         self.stop_local(true);
     }
 
+    pub fn pause(&self) {
+        let mut should_link_play = None;
+        let active_clock = {
+            let mut st = self.state.lock().unwrap();
+            if st.playing {
+                if st.pause_playback(self.sink.as_ref()) {
+                    st.push_midi_log("SYS", "Transport Pause");
+                    if st.send_clock {
+                        self.sink.send_stop();
+                    }
+                    should_link_play = Some(false);
+                }
+            } else if st.paused && st.continue_playback() {
+                st.push_midi_log("SYS", "Transport Continue");
+                if st.send_clock && st.clock_source == ClockSource::Internal {
+                    self.sink.send_continue();
+                }
+                should_link_play = Some(true);
+            }
+            st.clock_source
+        };
+        if let Some(lp) = should_link_play
+            && active_clock != ClockSource::Internal
+            && let Some(link) = &self.link
+        {
+            link.set_is_playing(lp);
+        }
+        self.notify_state();
+    }
+
     fn play_local(&self, push_link: bool) {
         let active_clock = {
             let mut st = self.state.lock().unwrap();
-            if st.start_playback() {
+            if st.paused {
+                if st.continue_playback() {
+                    st.push_midi_log("SYS", "Transport Continue");
+                    if st.send_clock && st.clock_source == ClockSource::Internal {
+                        self.sink.send_continue();
+                    }
+                }
+            } else if st.start_playback() {
                 st.push_midi_log("SYS", "Transport Play");
                 if st.send_clock && st.clock_source == ClockSource::Internal {
                     self.sink.send_start();
@@ -772,9 +1171,41 @@ impl SequencerHandle {
     pub fn toggle_step(&self, voice: &str, step_idx: usize) {
         {
             let mut st = self.state.lock().unwrap();
-            st.current.toggle_step(voice, step_idx);
+            if st.accent_paint {
+                let accent_vel = st
+                    .hardware
+                    .values
+                    .get(&0x20)
+                    .copied()
+                    .unwrap_or(120)
+                    .clamp(120, 127);
+                let steps = st.current.steps.max(1);
+                let cur = st
+                    .current
+                    .tracks
+                    .get(voice)
+                    .and_then(|v| v.get(step_idx % steps).copied())
+                    .unwrap_or(0);
+                let next_vel = if cur >= accent_vel { 90 } else { accent_vel };
+                st.current.set_step_velocity(voice, step_idx, next_vel);
+                let step_num = (step_idx % steps) + 1;
+                let sym = if next_vel >= accent_vel { 'X' } else { 'x' };
+                st.push_midi_log("UI", format!("Accent {step_num} {voice} -> {sym}"));
+            } else {
+                st.current.toggle_step(voice, step_idx);
+                let step_num = (step_idx % st.current.steps.max(1)) + 1;
+                st.push_midi_log("UI", format!("Step {step_num} {voice}"));
+            }
+        }
+        self.notify_state();
+    }
+
+    pub fn set_step_velocity(&self, voice: &str, step_idx: usize, velocity: u8) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.current.set_step_velocity(voice, step_idx, velocity);
             let step_num = (step_idx % st.current.steps.max(1)) + 1;
-            st.push_midi_log("UI", format!("Step {step_num} {voice}"));
+            st.push_midi_log("UI", format!("Step {step_num} {voice} vel {}", velocity.min(127)));
         }
         self.notify_state();
     }
@@ -812,10 +1243,280 @@ impl SequencerHandle {
             if let Some(ref mut lp) = st.last_played_step {
                 *lp %= steps;
             }
+            if let Some(ref mut sr) = st.step_repeat {
+                sr.anchor_step %= steps;
+            }
             st.push_midi_log("UI", format!("Length -> {steps} steps"));
         }
         self.notify_state();
         Ok(())
+    }
+
+    pub fn tap_tempo(&self) -> Option<f64> {
+        let (maybe_bpm, active_clock) = {
+            let mut st = self.state.lock().unwrap();
+            let res = st.tap_tempo_at(Instant::now());
+            if let Some(bpm) = res {
+                st.push_midi_log("UI", format!("Tap Tempo -> {bpm:.1} BPM"));
+            } else {
+                st.push_midi_log("UI", "Tap Tempo...");
+            }
+            (res, st.clock_source)
+        };
+        if let Some(bpm) = maybe_bpm
+            && active_clock == ClockSource::Link
+            && let Some(link) = &self.link
+        {
+            link.set_tempo(bpm);
+        }
+        self.notify_state();
+        maybe_bpm
+    }
+
+    pub fn set_swing(&self, swing: u8, voice: Option<&str>) -> u8 {
+        let clamped = swing.clamp(50, 75);
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(v) = voice.filter(|s| !s.is_empty()) {
+                st.current.voice_swing.insert(v.to_string(), clamped);
+                st.push_midi_log("UI", format!("Swing {v} -> {clamped}%"));
+            } else {
+                st.current.swing = clamped;
+                st.push_midi_log("UI", format!("Swing -> {clamped}%"));
+            }
+        }
+        self.notify_state();
+        clamped
+    }
+
+    pub fn set_randomness(&self, randomness: u8, voice: Option<&str>) -> u8 {
+        let clamped = randomness.min(100);
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(v) = voice.filter(|s| !s.is_empty()) {
+                st.current.voice_randomness.insert(v.to_string(), clamped);
+                st.push_midi_log("UI", format!("Random {v} -> {clamped}%"));
+            } else {
+                st.current.randomness = clamped;
+                st.push_midi_log("UI", format!("Random -> {clamped}%"));
+            }
+        }
+        self.notify_state();
+        clamped
+    }
+
+    pub fn set_time_division(&self, div: TimeDivision) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.current.time_division = div;
+            st.sub_tick = 0;
+            st.push_midi_log("UI", format!("Time Div -> {div:?}"));
+        }
+        self.notify_state();
+    }
+
+    pub fn toggle_polyrhythm(&self) -> bool {
+        let on = {
+            let mut st = self.state.lock().unwrap();
+            st.current.polyrhythm = !st.current.polyrhythm;
+            let on = st.current.polyrhythm;
+            st.push_midi_log("UI", if on { "Polyrhythm ON" } else { "Polyrhythm OFF" });
+            on
+        };
+        self.notify_state();
+        on
+    }
+
+    pub fn set_voice_last_step(&self, voice: &str, len: usize) -> Result<(), String> {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.current.set_voice_last_step(voice, len)?;
+            if len == 0 {
+                st.push_midi_log("UI", format!("Last Step {voice} -> Pattern"));
+            } else {
+                st.push_midi_log("UI", format!("Last Step {voice} -> {len}"));
+            }
+        }
+        self.notify_state();
+        Ok(())
+    }
+
+    pub fn set_step_repeat(&self, length: Option<usize>) -> Result<Option<usize>, String> {
+        let resolved = match length {
+            None | Some(0) => None,
+            Some(l) if (1..=4).contains(&l) => Some(l),
+            Some(l) => return Err(format!("step repeat length must be 1..=4 (got {l})")),
+        };
+        {
+            let mut st = self.state.lock().unwrap();
+            match resolved {
+                None => {
+                    st.step_repeat = None;
+                    st.push_midi_log("UI", "Step Repeat OFF");
+                }
+                Some(len) => {
+                    let steps = st.current.steps.max(1);
+                    let anchor = match st.step_repeat {
+                        Some(prev) => prev.anchor_step % steps,
+                        None => {
+                            if st.playing {
+                                st.last_played_step.unwrap_or(st.step_index) % steps
+                            } else {
+                                st.step_index % steps
+                            }
+                        }
+                    };
+                    st.step_repeat = Some(StepRepeatState {
+                        length: len,
+                        anchor_step: anchor,
+                        offset: 0,
+                    });
+                    st.push_midi_log("UI", format!("Step Repeat {len} st"));
+                }
+            }
+        }
+        self.notify_state();
+        Ok(resolved)
+    }
+
+    pub fn toggle_solo(&self, voice: &str) -> bool {
+        let on = {
+            let mut st = self.state.lock().unwrap();
+            let inserted = if !st.soloed.remove(voice) {
+                st.soloed.insert(voice.to_string());
+                true
+            } else {
+                false
+            };
+            st.push_midi_log(
+                "UI",
+                format!("Solo {voice} {}", if inserted { "ON" } else { "OFF" }),
+            );
+            inserted
+        };
+        self.notify_state();
+        on
+    }
+
+    pub fn clear_solo(&self) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.soloed.clear();
+            st.push_midi_log("UI", "Clear Solo");
+        }
+        self.notify_state();
+    }
+
+    pub fn clear_mute_solo(&self) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.muted.clear();
+            st.soloed.clear();
+            st.push_midi_log("UI", "Clear Mute + Solo");
+        }
+        self.notify_state();
+    }
+
+    pub fn clear_voice(&self, voice: &str) -> bool {
+        let removed = {
+            let mut st = self.state.lock().unwrap();
+            st.previous = Some(st.current.clone());
+            let removed = st.current.clear_voice(voice);
+            st.push_midi_log("UI", format!("Erase {voice}"));
+            removed
+        };
+        self.notify_state();
+        removed
+    }
+
+    pub fn copy_bar(&self, from_bar: usize, to_bar: usize) -> Result<(), String> {
+        {
+            let mut st = self.state.lock().unwrap();
+            let prev = st.current.clone();
+            st.current.copy_bar(from_bar, to_bar)?;
+            st.previous = Some(prev);
+            st.push_midi_log("UI", format!("Copy Bar {} -> {}", from_bar + 1, to_bar + 1));
+        }
+        self.notify_state();
+        Ok(())
+    }
+
+    pub fn toggle_accent_paint(&self) -> bool {
+        let on = {
+            let mut st = self.state.lock().unwrap();
+            st.accent_paint = !st.accent_paint;
+            let on = st.accent_paint;
+            st.push_midi_log("UI", if on { "Accent Paint ON" } else { "Accent Paint OFF" });
+            on
+        };
+        self.notify_state();
+        on
+    }
+
+    pub fn set_patch_sheet(&self, patch_sheet: BTreeMap<String, f32>) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.current.patch_sheet = patch_sheet;
+            st.push_midi_log("UI", "Updated Patch Sheet");
+        }
+        self.notify_state();
+    }
+
+    pub fn start_song(&self, song: &Song, store: &PatternStore) -> Result<(), String> {
+        let mut entries = Vec::with_capacity(song.steps.len());
+        for step in &song.steps {
+            let saved = store
+                .get(&step.pattern)
+                .ok_or_else(|| format!("pattern '{}' not found for song '{}'", step.pattern, song.name))?;
+            let pat = saved.to_pattern()?;
+            entries.push(ActiveSongEntry {
+                pattern: pat,
+                bars: step.bars.max(1),
+            });
+        }
+        if entries.is_empty() {
+            return Err(format!("song '{}' has no steps", song.name));
+        }
+        let first_pat = entries[0].pattern.clone();
+        let first_bars = entries[0].bars;
+        let active_clock = {
+            let mut st = self.state.lock().unwrap();
+            st.previous = Some(st.current.clone());
+            st.current = first_pat;
+            st.queued = None;
+            st.active_song = Some(ActiveSong {
+                name: song.name.clone(),
+                entries,
+                current_index: 0,
+                bars_remaining: first_bars,
+                loop_song: song.loop_song,
+            });
+            st.playing = false;
+            st.paused = false;
+            st.start_playback();
+            st.push_midi_log("SYS", format!("Song '{}' started", song.name));
+            if st.send_clock && st.clock_source == ClockSource::Internal {
+                self.sink.send_start();
+            }
+            st.clock_source
+        };
+        if active_clock != ClockSource::Internal
+            && let Some(link) = &self.link
+        {
+            link.set_is_playing(true);
+        }
+        self.notify_state();
+        Ok(())
+    }
+
+    pub fn stop_song(&self) {
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(song) = st.active_song.take() {
+                st.push_midi_log("SYS", format!("Song '{}' stopped", song.name));
+            }
+        }
+        self.notify_state();
     }
 
     pub fn send_arturia_param(&self, param: u8, value: u8) -> Result<String, String> {
@@ -942,6 +1643,14 @@ fn spawn_input_listener(handle: SequencerHandle, rx: mpsc::Receiver<MidiInputMsg
                         .push_midi_log("IN", "MMC Stop (06 01)");
                     handle.stop();
                 }
+                MidiInputMsg::Mmc(MmcCommand::Pause) => {
+                    handle
+                        .state
+                        .lock()
+                        .unwrap()
+                        .push_midi_log("IN", "MMC Pause (06 09)");
+                    handle.pause();
+                }
                 MidiInputMsg::ControlChange {
                     channel: 0,
                     controller: 51,
@@ -1006,7 +1715,10 @@ fn run_sequencer_loop(handle: &SequencerHandle) {
                     }
                     handle.state.lock().unwrap().tick_pulse(handle.sink.as_ref())
                 } else {
-                    handle.state.lock().unwrap().sub_tick = 0;
+                    let mut st = handle.state.lock().unwrap();
+                    if !st.paused {
+                        st.sub_tick = 0;
+                    }
                     next_tick = Instant::now();
                     false
                 };
@@ -1038,7 +1750,7 @@ fn run_sequencer_loop(handle: &SequencerHandle) {
                     last_link_playing = link_playing;
                     if link_playing {
                         handle.play_local(false);
-                    } else {
+                    } else if !handle.state.lock().unwrap().paused {
                         handle.stop_local(false);
                     }
                 }
@@ -1065,13 +1777,20 @@ fn run_sequencer_loop(handle: &SequencerHandle) {
                 let now_micros = link.clock_micros();
                 if !was_link_playing {
                     was_link_playing = true;
+                    let (pps, steps_per_beat, steps) = {
+                        let st = handle.state.lock().unwrap();
+                        (
+                            st.current.time_division.pulses_per_step() as i64,
+                            st.current.time_division.steps_per_beat() as f64,
+                            st.current.steps.max(16) as i64,
+                        )
+                    };
                     let (beat, tempo) = link.beat_and_tempo(now_micros);
-                    let next_step = (beat * 4.0).ceil() as i64;
-                    next_pulse_index = next_step * 6;
+                    let next_step = (beat * steps_per_beat).ceil() as i64;
+                    next_pulse_index = next_step * pps;
                     {
                         let mut st = handle.state.lock().unwrap();
-                        let steps = st.current.steps.max(16) as i64;
-                        if st.step_index == 0 && st.bar_count == 0 {
+                        if st.total_steps == 0 && !st.paused {
                             st.step_index = next_step.rem_euclid(steps) as usize;
                         }
                         st.sub_tick = 0;
@@ -1093,8 +1812,15 @@ fn run_sequencer_loop(handle: &SequencerHandle) {
                 }
 
                 if now_micros - target_micros > 200_000 {
+                    let (pps, steps_per_beat) = {
+                        let st = handle.state.lock().unwrap();
+                        (
+                            st.current.time_division.pulses_per_step() as i64,
+                            st.current.time_division.steps_per_beat() as f64,
+                        )
+                    };
                     let (beat, _) = link.beat_and_tempo(now_micros);
-                    next_pulse_index = ((beat * 4.0).ceil() as i64) * 6;
+                    next_pulse_index = ((beat * steps_per_beat).ceil() as i64) * pps;
                     continue;
                 }
 
@@ -1102,10 +1828,11 @@ fn run_sequencer_loop(handle: &SequencerHandle) {
                     handle.sink.send_clock();
                 }
 
-                let sub = next_pulse_index.rem_euclid(6) as u8;
                 let (_, tempo) = link.beat_and_tempo(now_micros);
                 let ticked = {
                     let mut st = handle.state.lock().unwrap();
+                    let pps = st.current.time_division.pulses_per_step() as i64;
+                    let sub = next_pulse_index.rem_euclid(pps) as u8;
                     if sub == 0 {
                         st.bpm = tempo.clamp(40.0, 240.0);
                     }
@@ -1138,7 +1865,7 @@ pub fn apply_midi_input_msg_with_notify(
                 (None, true)
             }
             MidiClockMsg::Continue => {
-                st.playing = true;
+                st.continue_playback();
                 st.push_midi_log("IN", "Clock Continue (0xFB)");
                 (None, true)
             }
@@ -1173,12 +1900,20 @@ pub fn apply_midi_input_msg_with_notify(
                     st.push_midi_log("IN", "MMC Record Exit (06 07)");
                 }
                 MmcCommand::Play if !follow_clock => {
-                    st.start_playback();
+                    if st.paused {
+                        st.continue_playback();
+                    } else {
+                        st.start_playback();
+                    }
                     st.push_midi_log("IN", "MMC Play (06 02)");
                 }
                 MmcCommand::Stop if !follow_clock => {
                     st.stop_playback(sink);
                     st.push_midi_log("IN", "MMC Stop (06 01)");
+                }
+                MmcCommand::Pause if !follow_clock => {
+                    st.pause_playback(sink);
+                    st.push_midi_log("IN", "MMC Pause (06 09)");
                 }
                 MmcCommand::Play | MmcCommand::Stop | MmcCommand::Pause => {
                     notify = false;
@@ -1263,6 +1998,7 @@ pub fn apply_midi_input_msg(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drumbrute::SavedPattern;
     use crate::midi::{DryRunMidiSink, MidiEvent};
 
     #[test]
@@ -1773,5 +2509,444 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn polyrhythm_wraps_each_voice_independently_across_bars() {
+        let sink = DryRunMidiSink::new(false);
+        let mut st = SequencerState::new(128.0, DrumMap::default());
+        let mut voices = BTreeMap::new();
+        voices.insert("kick1".into(), "X...............".into());
+        voices.insert("snare".into(), "X...............".into());
+        let mut pat = Pattern::from_notation("poly", &voices, Some(16)).unwrap();
+        pat.polyrhythm = true;
+        pat.set_voice_last_step("kick1", 7).unwrap();
+        st.current = pat;
+        st.playing = true;
+
+        let mut kick_steps = Vec::new();
+        let mut snare_steps = Vec::new();
+        for step in 0..22 {
+            st.tick_step(&sink);
+            let evs = sink.take_events();
+            if evs.iter().any(|e| matches!(e, MidiEvent::NoteOn { note: 36, .. })) {
+                kick_steps.push(step);
+            }
+            if evs.iter().any(|e| matches!(e, MidiEvent::NoteOn { note: 38, .. })) {
+                snare_steps.push(step);
+            }
+        }
+        assert_eq!(kick_steps, vec![0, 7, 14, 21]);
+        assert_eq!(snare_steps, vec![0, 16]);
+    }
+
+    #[test]
+    fn swing_delays_odd_steps_and_flushes_note_offs_cleanly() {
+        assert_eq!(swing_delay_pulses(50, 6), 0);
+        assert_eq!(swing_delay_pulses(67, 6), 2);
+        assert_eq!(swing_delay_pulses(75, 6), 3);
+
+        let sink = DryRunMidiSink::new(false);
+        let mut st = SequencerState::new(128.0, DrumMap::default());
+        let mut voices = BTreeMap::new();
+        voices.insert("kick1".into(), "X.X.............".into());
+        voices.insert("hat_closed".into(), ".x..............".into());
+        let mut pat = Pattern::from_notation("swung", &voices, Some(16)).unwrap();
+        pat.swing = 75;
+        pat.voice_swing.insert("kick1".into(), 50);
+        st.current = pat;
+        st.playing = true;
+
+        // Step 0 (even): kick1 fires on pulse 0, NoteOff on pulse 3.
+        for p in 0..6 {
+            st.tick_pulse(&sink);
+            let evs = sink.take_events();
+            if p == 0 {
+                assert!(evs.iter().any(|e| matches!(e, MidiEvent::NoteOn { note: 36, .. })));
+            } else if p == 3 {
+                assert!(evs.iter().any(|e| matches!(e, MidiEvent::NoteOff { note: 36, .. })));
+            }
+        }
+
+        // Step 1 (odd): hat_closed has 75% swing => delay = 3 pulses (matches gate_pulse!).
+        // Pulses 0..=2 must NOT fire hat_closed; pulse 3 flushes first, THEN fires hat_closed (42)
+        // without issuing NoteOff(42) on pulse 3.
+        for p in 0..6 {
+            st.tick_pulse(&sink);
+            let evs = sink.take_events();
+            if p < 3 {
+                assert!(!evs.iter().any(|e| matches!(e, MidiEvent::NoteOn { note: 42, .. })));
+            } else if p == 3 {
+                assert!(evs.iter().any(|e| matches!(e, MidiEvent::NoteOn { note: 42, .. })));
+                assert!(!evs.iter().any(|e| matches!(e, MidiEvent::NoteOff { note: 42, .. })));
+            }
+        }
+
+        // Next step pulse 0 flushes hat_closed NoteOff cleanly before firing step 2 kick1.
+        st.tick_pulse(&sink);
+        let evs = sink.take_events();
+        let off_pos = evs
+            .iter()
+            .position(|e| matches!(e, MidiEvent::NoteOff { note: 42, .. }))
+            .expect("hat NoteOff");
+        let kick_pos = evs
+            .iter()
+            .position(|e| matches!(e, MidiEvent::NoteOn { note: 36, .. }))
+            .expect("kick2 NoteOn");
+        assert!(off_pos < kick_pos);
+    }
+
+    #[test]
+    fn time_divisions_match_24ppqn_pulse_counts() {
+        let cases = [
+            (TimeDivision::Eighth, 12u8, 2u8),
+            (TimeDivision::EighthTriplet, 8, 3),
+            (TimeDivision::Sixteenth, 6, 4),
+            (TimeDivision::SixteenthTriplet, 4, 6),
+            (TimeDivision::ThirtySecond, 3, 8),
+        ];
+        for (div, expected_pps, expected_spb) in cases {
+            assert_eq!(div.pulses_per_step(), expected_pps);
+            assert_eq!(div.steps_per_beat(), expected_spb);
+            let sink = DryRunMidiSink::new(false);
+            let mut st = SequencerState::new(128.0, DrumMap::default());
+            st.current.time_division = div;
+            st.playing = true;
+            for _ in 0..expected_pps {
+                st.tick_pulse(&sink);
+            }
+            assert_eq!(st.step_index, 1, "{div:?}");
+            assert_eq!(st.sub_tick, 0, "{div:?}");
+        }
+    }
+
+    #[test]
+    fn seeded_randomness_is_reproducible_and_keeps_unused_voices_silent() {
+        let run = |seed: u64, rand_pct: u8| -> Vec<(usize, u8, u8)> {
+            let sink = DryRunMidiSink::new(false);
+            let mut st = SequencerState::new(128.0, DrumMap::default());
+            st.set_rng_seed(seed);
+            let mut voices = BTreeMap::new();
+            voices.insert("kick1".into(), "X...X...X...X...".into());
+            voices.insert("hat_closed".into(), "x.x.x.x.x.x.x.x.".into());
+            let mut pat = Pattern::from_notation("rnd", &voices, Some(16)).unwrap();
+            pat.randomness = rand_pct;
+            st.current = pat;
+            st.playing = true;
+
+            let mut out = Vec::new();
+            for step in 0..16 {
+                st.tick_step(&sink);
+                for ev in sink.take_events() {
+                    if let MidiEvent::NoteOn { note, velocity, .. } = ev {
+                        out.push((step, note, velocity));
+                    }
+                }
+            }
+            out
+        };
+
+        // r=0 leaves pattern completely untouched.
+        let clean = run(42, 0);
+        assert_eq!(clean.len(), 12);
+        assert!(clean.iter().all(|(_, note, _)| *note == 36 || *note == 42));
+
+        // Same seed + r=80 reproduces identically and never triggers untracked voices (e.g. zap=52).
+        let a = run(12345, 80);
+        let b = run(12345, 80);
+        let c = run(99999, 80);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(a.iter().all(|(_, note, _)| *note == 36 || *note == 42));
+    }
+
+    #[test]
+    fn solo_mute_precedence_and_roller_work() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink.clone(), false);
+        {
+            let mut st = seq.state.lock().unwrap();
+            st.muted.insert("kick1".into());
+            st.playing = true;
+        }
+        // Solo kick1 overrides mute on kick1 and mutes snare/hats.
+        assert!(seq.toggle_solo("kick1"));
+        {
+            let mut st = seq.state.lock().unwrap();
+            st.tick_step(sink.as_ref());
+        }
+        let notes: Vec<u8> = sink
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                MidiEvent::NoteOn { note, .. } => Some(note),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, vec![36]);
+
+        // Roller also honors Solo (muted/non-solo voices suppressed).
+        {
+            let mut st = seq.state.lock().unwrap();
+            st.roller_hits = vec![("kick1".into(), 110), ("snare".into(), 100)];
+            st.roller = Some(RollerDivision::Sixteenth);
+            st.sub_tick = 0;
+            st.roller_pulse = 0;
+            st.tick_pulse(sink.as_ref());
+        }
+        let roller_notes: Vec<u8> = sink
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                MidiEvent::NoteOn { note, .. } => Some(note),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(roller_notes, vec![36]);
+
+        seq.clear_solo();
+        assert!(seq.snapshot().soloed_voices.is_empty());
+        seq.toggle_solo("snare");
+        seq.clear_mute_solo();
+        let snap = seq.snapshot();
+        assert!(snap.muted_voices.is_empty());
+        assert!(snap.soloed_voices.is_empty());
+    }
+
+    #[test]
+    fn step_repeat_loops_bounds_and_resumes_grid_locked() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink.clone(), false);
+        assert!(seq.set_step_repeat(Some(5)).is_err());
+
+        {
+            let mut st = seq.state.lock().unwrap();
+            let mut voices = BTreeMap::new();
+            voices.insert("kick1".into(), "X...............".into());
+            voices.insert("snare".into(), ".X..............".into());
+            voices.insert("clap".into(), "..X.............".into());
+            voices.insert("zap".into(), "......X.........".into());
+            st.current = Pattern::from_notation("sr", &voices, Some(16)).unwrap();
+            st.playing = true;
+            st.tick_step(sink.as_ref()); // plays step 0 (kick1), step_index=1
+            st.tick_step(sink.as_ref()); // plays step 1 (snare), step_index=2
+        }
+        let _ = sink.take_events();
+
+        // Hold 2-step repeat anchored at last_played_step (1) -> loops steps 1, 2, 1, 2.
+        assert_eq!(seq.set_step_repeat(Some(2)).unwrap(), Some(2));
+        let mut played_steps = Vec::new();
+        for _ in 0..4 {
+            let mut st = seq.state.lock().unwrap();
+            st.tick_step(sink.as_ref());
+            played_steps.push(st.last_played_step.unwrap());
+        }
+        assert_eq!(played_steps, vec![1, 2, 1, 2]);
+
+        // Underlying step_index stayed grid-locked (2 + 4 = 6). Release resumes at step 6 (zap)!
+        assert_eq!(seq.set_step_repeat(None).unwrap(), None);
+        let _ = sink.take_events();
+        {
+            let mut st = seq.state.lock().unwrap();
+            st.tick_step(sink.as_ref());
+            assert_eq!(st.last_played_step, Some(6));
+        }
+        let resumed = sink.take_events();
+        assert!(resumed.iter().any(|e| matches!(e, MidiEvent::NoteOn { note: 52, .. })));
+    }
+
+    #[test]
+    fn tap_tempo_honors_window_and_resets_stale_taps() {
+        let mut st = SequencerState::new(120.0, DrumMap::default());
+        let t0 = Instant::now();
+        // Default 4-tap window: first tap doesn't change BPM yet.
+        assert_eq!(st.tap_tempo_at(t0), None);
+        // 500ms intervals => 120.0 BPM; test 400ms => 150.0 BPM.
+        assert_eq!(st.tap_tempo_at(t0 + Duration::from_millis(400)), Some(150.0));
+        assert_eq!(st.tap_tempo_at(t0 + Duration::from_millis(800)), Some(150.0));
+
+        // Hardware 0x4112 = 2 taps window uses only the last 2 taps.
+        st.apply_hardware_param_value(0x12, 2);
+        // 600ms after previous tap => 100.0 BPM immediately over last 2 taps.
+        assert_eq!(st.tap_tempo_at(t0 + Duration::from_millis(1400)), Some(100.0));
+
+        // Stale gap (>2.5s) resets tap history so single new tap returns None.
+        assert_eq!(st.tap_tempo_at(t0 + Duration::from_millis(5000)), None);
+    }
+
+    #[test]
+    fn pause_continue_and_mmc_pause_preserve_position() {
+        let sink = Arc::new(DryRunMidiSink::new(true));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink.clone(), true);
+        seq.play();
+        let _ = sink.take_events();
+
+        {
+            let mut st = seq.state.lock().unwrap();
+            for _ in 0..10 {
+                st.tick_pulse(sink.as_ref());
+            }
+            assert_eq!(st.step_index, 2);
+            assert_eq!(st.sub_tick, 4);
+        }
+        let _ = sink.take_events();
+
+        // Pause keeps step_index=2, sub_tick=4, sets paused=true, sends Stop (0xFC).
+        seq.pause();
+        let snap = seq.snapshot();
+        assert!(!snap.playing);
+        assert!(snap.paused);
+        assert_eq!(snap.step_index, 1);
+        assert_eq!(seq.state.lock().unwrap().step_index, 2);
+        assert!(sink.take_events().contains(&MidiEvent::Stop));
+
+        // Resume via pause() toggle or play() sends Continue (0xFB) without rewinding.
+        seq.pause();
+        let snap2 = seq.snapshot();
+        assert!(snap2.playing);
+        assert!(!snap2.paused);
+        assert_eq!(snap2.step_index, 1);
+        assert_eq!(seq.state.lock().unwrap().step_index, 2);
+        assert_eq!(seq.state.lock().unwrap().sub_tick, 4);
+        assert!(sink.take_events().contains(&MidiEvent::Continue));
+
+        // Incoming MMC Pause (06 09) pauses in place; incoming 0xFB resumes in DrumBrute clock mode.
+        let mut tracker = MidiClockTracker::default();
+        {
+            let mut st = seq.state.lock().unwrap();
+            apply_midi_input_msg(
+                &mut st,
+                sink.as_ref(),
+                &mut tracker,
+                false,
+                MidiInputMsg::Mmc(MmcCommand::Pause),
+            );
+            assert!(!st.playing);
+            assert!(st.paused);
+            assert_eq!(st.step_index, 2);
+
+            apply_midi_input_msg(
+                &mut st,
+                sink.as_ref(),
+                &mut tracker,
+                true,
+                MidiInputMsg::Clock(MidiClockMsg::Continue),
+            );
+            assert!(st.playing);
+            assert!(!st.paused);
+        }
+
+        // Stop rewinds to 0 and clears paused.
+        seq.stop();
+        let snap3 = seq.snapshot();
+        assert!(!snap3.playing);
+        assert!(!snap3.paused);
+        assert_eq!(snap3.step_index, 0);
+    }
+
+    #[test]
+    fn accent_paint_copy_bar_and_erase_voice_work() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink, false);
+        seq.send_arturia_param(0x20, 125).unwrap();
+        assert!(seq.toggle_accent_paint());
+
+        // Accent paint toggles step between Accent (125 from 0x4120) and normal (90).
+        seq.toggle_step("clap", 2);
+        assert_eq!(seq.state.lock().unwrap().current.tracks["clap"][2], 125);
+        seq.toggle_step("clap", 2);
+        assert_eq!(seq.state.lock().unwrap().current.tracks["clap"][2], 90);
+
+        // Copy Bar 1 -> Bar 2 expands to 32 steps and copies clap[2] -> clap[18].
+        seq.copy_bar(0, 1).unwrap();
+        let snap = seq.snapshot();
+        assert_eq!(snap.pattern_steps, 32);
+        assert_eq!(seq.state.lock().unwrap().current.tracks["clap"][18], 90);
+
+        assert!(seq.clear_voice("clap"));
+        assert!(!seq.snapshot().pattern_notation.contains_key("clap"));
+    }
+
+    #[test]
+    fn active_song_advances_on_bar_boundaries_loop_and_oneshot() {
+        let uniq = format!(
+            "drumbrute_test_song_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(uniq);
+        let mut store = PatternStore::load(path.clone()).unwrap();
+
+        let mut va = BTreeMap::new();
+        va.insert("kick1".into(), "X...X...X...X...".into());
+        let pa = Pattern::from_notation("intro", &va, Some(16)).unwrap();
+        store.save(SavedPattern::from_pattern("intro", &pa, None)).unwrap();
+
+        let mut vb = BTreeMap::new();
+        vb.insert("snare".into(), "....X.......X...".into());
+        let pb = Pattern::from_notation("drop", &vb, Some(16)).unwrap();
+        store.save(SavedPattern::from_pattern("drop", &pb, None)).unwrap();
+
+        // 1. Looping song: intro (2 bars) -> drop (1 bar) -> loops back to intro.
+        let loop_song = Song {
+            name: "loop_set".into(),
+            steps: vec![
+                crate::drumbrute::SongStep { pattern: "intro".into(), bars: 2 },
+                crate::drumbrute::SongStep { pattern: "drop".into(), bars: 1 },
+            ],
+            loop_song: true,
+        };
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink.clone(), false);
+        seq.start_song(&loop_song, &store).unwrap();
+        assert_eq!(seq.snapshot().pattern_name, "intro");
+
+        {
+            let mut st = seq.state.lock().unwrap();
+            for _ in 0..32 {
+                st.tick_step(sink.as_ref());
+            }
+            assert_eq!(st.current.name, "intro");
+            // Bar 3 step 0 switches to drop (1 bar).
+            st.tick_step(sink.as_ref());
+            assert_eq!(st.current.name, "drop");
+            for _ in 1..16 {
+                st.tick_step(sink.as_ref());
+            }
+            // Bar 4 step 0 loops back to intro.
+            st.tick_step(sink.as_ref());
+            assert_eq!(st.current.name, "intro");
+            assert_eq!(st.active_song.as_ref().unwrap().current_index, 0);
+        }
+
+        // 2. One-shot song: intro (1 bar) -> drop (1 bar) -> finishes cleanly.
+        let oneshot = Song {
+            name: "once".into(),
+            steps: vec![
+                crate::drumbrute::SongStep { pattern: "intro".into(), bars: 1 },
+                crate::drumbrute::SongStep { pattern: "drop".into(), bars: 1 },
+            ],
+            loop_song: false,
+        };
+        seq.start_song(&oneshot, &store).unwrap();
+        {
+            let mut st = seq.state.lock().unwrap();
+            for _ in 0..16 {
+                st.tick_step(sink.as_ref());
+            }
+            st.tick_step(sink.as_ref());
+            assert_eq!(st.current.name, "drop");
+            for _ in 1..16 {
+                st.tick_step(sink.as_ref());
+            }
+            st.tick_step(sink.as_ref());
+            assert!(st.active_song.is_none());
+            assert_eq!(st.current.name, "drop");
+        }
+
+        let _ = std::fs::remove_file(&path);
     }
 }

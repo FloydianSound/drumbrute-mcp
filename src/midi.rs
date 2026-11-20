@@ -11,6 +11,7 @@ pub enum MidiEvent {
     SongSelect { song: u8 },
     Clock,
     Start,
+    Continue,
     Stop,
     SysEx(Vec<u8>),
 }
@@ -23,6 +24,7 @@ pub trait MidiSink: Send + Sync {
     fn send_song_select(&self, song: u8);
     fn send_clock(&self);
     fn send_start(&self);
+    fn send_continue(&self);
     fn send_stop(&self);
     fn send_sysex(&self, data: &[u8]);
     fn port_name(&self) -> &str;
@@ -108,6 +110,13 @@ impl MidiSink for DryRunMidiSink {
             eprintln!("[dry-run midi] Start");
         }
         self.events.lock().unwrap().push(MidiEvent::Start);
+    }
+
+    fn send_continue(&self) {
+        if self.log_notes {
+            eprintln!("[dry-run midi] Continue");
+        }
+        self.events.lock().unwrap().push(MidiEvent::Continue);
     }
 
     fn send_stop(&self) {
@@ -240,6 +249,10 @@ impl MidiSink for MidirSink {
 
     fn send_start(&self) {
         self.send_raw(&[0xFA]);
+    }
+
+    fn send_continue(&self) {
+        self.send_raw(&[0xFB]);
     }
 
     fn send_stop(&self) {

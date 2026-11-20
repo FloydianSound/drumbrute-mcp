@@ -29,7 +29,13 @@
     button.danger { background:#581c1c; border-color:#b91c1c; color:#fecaca; }
     button.rec-on { background:var(--rec); color:#fff; border-color:var(--rec); box-shadow:0 0 12px rgba(239,68,68,.55); }
     button.play-on { background:var(--play); color:#09150e; border-color:var(--play); box-shadow:0 0 12px rgba(34,197,94,.45); }
+    button.pause-on { background:#facc15; color:#111; border-color:#facc15; box-shadow:0 0 10px rgba(250,204,21,.4); }
     input[type="text"] { background:#111318; color:var(--txt); border:1px solid #303746; border-radius:7px; padding:7px 10px; font-size:0.82rem; }
+    .perf-bar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; background:#13161c; border:1px solid #323846; border-radius:8px; padding:8px 10px; margin-bottom:10px; }
+    .perf-grp { display:flex; align-items:center; gap:5px; font-size:0.74rem; color:var(--muted); }
+    .perf-grp input[type="range"] { width:82px; accent-color:var(--accent); cursor:pointer; }
+    .perf-grp input[type="number"] { width:52px; background:#0d1016; color:var(--txt); border:1px solid #32394a; border-radius:5px; padding:3px 5px; font-size:0.74rem; }
+    .step-btn.dimmed { opacity:0.35; }
 
     /* DrumBrute Hardware Chassis Mockup */
     .brute {
@@ -93,6 +99,8 @@
     .type-btn { font-size:0.6rem; padding:2px 4px; border-radius:4px; background:#232834; color:#cbd5e1; border:1px solid #3a4254; }
     .mute-mini { font-size:0.6rem; padding:2px 4px; border-radius:4px; background:#232834; color:#cbd5e1; border:1px solid #3a4254; }
     .mute-mini.muted { background:#7f1d1d; color:#fecaca; border-color:#ef4444; }
+    .solo-mini { font-size:0.6rem; padding:2px 4px; border-radius:4px; background:#232834; color:#cbd5e1; border:1px solid #3a4254; }
+    .solo-mini.soloed { background:#d97706; color:#fff; border-color:#f59e0b; }
     .pad {
       height:54px; border-radius:6px; background:#9ca3af; color:#111; font-size:0.7rem; font-weight:700;
       border:2px solid #cbd5e1; display:flex; flex-direction:column; justify-content:center; align-items:center;
@@ -161,6 +169,7 @@
           <div id="ledBpm" class="led-display">128.0</div>
           <button id="recBtn" onclick="ctrl({action:'toggle_rec'})">● Rec</button>
           <button onclick="ctrl({action:'stop'})">■ Stop</button>
+          <button id="pauseBtn" onclick="ctrl({action:'pause'})">⏸ Pause</button>
           <button id="playBtn" onclick="ctrl({action:'play'})">▶ Play</button>
           <div class="sync-leds">
             <span class="sync-dot"><i id="led-int" class="dot"></i>INT</span>
@@ -170,10 +179,11 @@
         <div class="row" style="margin-top:8px;">
           <button onclick="ctrl({action:'bpm_delta', delta:-1})">-1 BPM</button>
           <button onclick="ctrl({action:'bpm_delta', delta:1})">+1 BPM</button>
+          <button onclick="ctrl({action:'tap_tempo'})">Tap</button>
           <button onclick="ctrl({action:'nudge_ms', delta_ms:-10})">-10ms</button>
           <button onclick="ctrl({action:'nudge_ms', delta_ms:10})">+10ms</button>
           <button onclick="ctrl({action:'revert'})">↩ Revert</button>
-          <button onclick="ctrl({action:'unmute_all'})">Unmute All</button>
+          <button onclick="ctrl({action:'clear_mute_solo'})">Clear M/S</button>
           <button class="danger" onclick="ctrl({action:'clear_pattern'})">✕ Clear</button>
         </div>
       </div>
@@ -193,6 +203,46 @@
           <div id="rz-thirty_second" class="rzone" onpointerdown="roll(100)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/32<br><small>=100</small></div>
         </div>
         <div class="status" style="margin-top:8px;">Hold a strip zone to stutter live · release for <code>0</code></div>
+      </div>
+    </div>
+
+    <div class="perf-bar">
+      <div class="perf-grp">
+        <span>Swing</span>
+        <input id="swingSlider" type="range" min="50" max="75" value="50" oninput="document.getElementById('swingVal').textContent=this.value+'%'" onchange="ctrl({action:'set_swing', swing:Number(this.value)})" />
+        <strong id="swingVal" style="color:var(--txt);min-width:30px;">50%</strong>
+      </div>
+      <div class="perf-grp">
+        <span>Random</span>
+        <input id="randSlider" type="range" min="0" max="100" value="0" oninput="document.getElementById('randVal').textContent=this.value+'%'" onchange="ctrl({action:'set_randomness', randomness:Number(this.value)})" />
+        <strong id="randVal" style="color:var(--txt);min-width:34px;">0%</strong>
+      </div>
+      <div class="perf-grp">
+        <span>Div</span>
+        <select id="timeDivSel" class="compact" style="min-width:74px;padding:3px 6px;font-size:0.74rem;" onchange="ctrl({action:'set_time_division', time_division:this.value})">
+          <option value="eighth">1/8</option>
+          <option value="eighth_triplet">1/8T</option>
+          <option value="sixteenth" selected>1/16</option>
+          <option value="sixteenth_triplet">1/16T</option>
+          <option value="thirty_second">1/32</option>
+        </select>
+      </div>
+      <div class="perf-grp">
+        <span>Repeat</span>
+        <button id="sr-1" class="mini" onpointerdown="stepRepeat(1)" onpointerup="stepRepeat(0)" onpointerleave="stepRepeatRelease()" onpointercancel="stepRepeatRelease()">1</button>
+        <button id="sr-2" class="mini" onpointerdown="stepRepeat(2)" onpointerup="stepRepeat(0)" onpointerleave="stepRepeatRelease()" onpointercancel="stepRepeatRelease()">2</button>
+        <button id="sr-3" class="mini" onpointerdown="stepRepeat(3)" onpointerup="stepRepeat(0)" onpointerleave="stepRepeatRelease()" onpointercancel="stepRepeatRelease()">3</button>
+        <button id="sr-4" class="mini" onpointerdown="stepRepeat(4)" onpointerup="stepRepeat(0)" onpointerleave="stepRepeatRelease()" onpointercancel="stepRepeatRelease()">4</button>
+      </div>
+      <div class="perf-grp">
+        <button id="polyBtn" class="mini" onclick="ctrl({action:'toggle_polyrhythm'})">Poly</button>
+        <span>Last</span>
+        <input id="voiceLastStep" type="number" min="0" max="64" placeholder="16" title="Focused voice Last Step (0 = pattern length)" onchange="ctrl({action:'set_voice_last_step', voice:focusVoice, last_step:Number(this.value || 0)})" />
+      </div>
+      <div class="perf-grp" style="margin-left:auto;">
+        <button id="accentPaintBtn" class="mini" onclick="ctrl({action:'toggle_accent_paint'})">Accent Paint</button>
+        <button class="mini" onclick="ctrl({action:'clear_voice', voice:focusVoice})">Erase Voice</button>
+        <button class="mini" onclick="ctrl({action:'copy_bar', from_bar:0, to_bar:1})">Copy Bar 1→2</button>
       </div>
     </div>
 
@@ -310,6 +360,7 @@
     let focusVoice = 'kick1';
     let lastState = null;
     let uiRollDown = false;
+    let uiStepRepeatDown = false;
     let stepPage = 0;
     let sseOpen = false;
     let hwData = null;
@@ -337,6 +388,16 @@
         await ctrl({ action: 'set_roller', value: 0 });
       }
     }
+    async function stepRepeat(len) {
+      uiStepRepeatDown = len > 0;
+      await ctrl({ action: 'set_step_repeat', length: len });
+    }
+    async function stepRepeatRelease() {
+      if (uiStepRepeatDown) {
+        uiStepRepeatDown = false;
+        await ctrl({ action: 'set_step_repeat', length: 0 });
+      }
+    }
 
     function applyState(s) {
       lastState = s;
@@ -350,7 +411,8 @@
           : `DB→LINK (${s.link_peers})`;
       const recLabel = s.recording ? ' · REC' : '';
       const rollLabel = s.roller_division ? ` · ROLL:${s.roller_division}` : '';
-      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${s.playing ? 'PLAYING' : 'STOPPED'} · ${clockLabel}${recLabel}${rollLabel}`;
+      const stateLabel = s.playing ? 'PLAYING' : (s.paused ? 'PAUSED' : 'STOPPED');
+      document.getElementById('meta').textContent = `${s.bpm.toFixed(1)} BPM · Bar ${s.bar}.${s.step_in_bar} · ${stateLabel} · ${clockLabel}${recLabel}${rollLabel}`;
       document.getElementById('ledBpm').textContent = s.bpm.toFixed(1);
       document.getElementById('patName').textContent = `${s.pattern_name} (${s.pattern_steps}st)`;
       document.getElementById('queuedInfo').textContent = s.queued_pattern ? `(Next: ${s.queued_pattern})` : '';
@@ -361,10 +423,29 @@
       document.getElementById('midiMeta').textContent = `send_clock=${s.send_clock} · peers=${s.link_peers}`;
 
       document.getElementById('recBtn').className = s.recording ? 'rec-on' : '';
+      document.getElementById('pauseBtn').className = s.paused ? 'pause-on' : '';
       document.getElementById('playBtn').className = s.playing ? 'play-on' : '';
       document.getElementById('clk-internal').className = s.clock_source === 'internal' ? 'active' : '';
       document.getElementById('clk-link').className = s.clock_source === 'link' ? 'active' : '';
       document.getElementById('clk-drumbrute').className = s.clock_source === 'drumbrute' ? 'active' : '';
+
+      const swEl = document.getElementById('swingSlider');
+      if (document.activeElement !== swEl) {
+        swEl.value = String(s.swing ?? 50);
+        document.getElementById('swingVal').textContent = `${s.swing ?? 50}%`;
+      }
+      const rndEl = document.getElementById('randSlider');
+      if (document.activeElement !== rndEl) {
+        rndEl.value = String(s.randomness ?? 0);
+        document.getElementById('randVal').textContent = `${s.randomness ?? 0}%`;
+      }
+      document.getElementById('timeDivSel').value = s.time_division || 'sixteenth';
+      for (const n of [1, 2, 3, 4]) {
+        document.getElementById(`sr-${n}`).className = 'mini' + (s.step_repeat_len === n ? ' active' : '');
+      }
+      document.getElementById('polyBtn').className = 'mini' + (s.polyrhythm ? ' active' : '');
+      document.getElementById('accentPaintBtn').className = 'mini' + (s.accent_paint ? ' active' : '');
+      syncVoiceLastStepInput(s);
 
       document.getElementById('led-int').className = 'dot' + (s.clock_source === 'drumbrute' ? ' on' : '');
       document.getElementById('led-usb').className = 'dot' + (s.clock_source === 'link' ? ' on' : '');
@@ -425,6 +506,15 @@
       };
     }
 
+    function syncVoiceLastStepInput(s) {
+      const inp = document.getElementById('voiceLastStep');
+      if (!inp || document.activeElement === inp) return;
+      const customLen = s.voice_lengths && s.voice_lengths[focusVoice];
+      inp.max = String(s.pattern_steps || 64);
+      inp.placeholder = String(s.pattern_steps || 16);
+      inp.value = customLen ? String(customLen) : '';
+    }
+
     function renderSteps(s) {
       const playingPage = s.playing ? Math.floor((s.step_index || 0) / 16) : -1;
       for (let p = 0; p < 4; p++) {
@@ -438,16 +528,27 @@
 
       const el = document.getElementById('steps');
       const pat = (s.pattern_notation[focusVoice] || '.'.repeat(s.pattern_steps));
+      const voiceLen = s.polyrhythm && s.voice_lengths && s.voice_lengths[focusVoice]
+        ? s.voice_lengths[focusVoice]
+        : s.pattern_steps;
+      const focusStep = (s.polyrhythm && s.voice_steps && s.voice_steps[focusVoice] !== undefined)
+        ? s.voice_steps[focusVoice]
+        : (s.step_index ?? -1);
       el.innerHTML = '';
       for (let i = 0; i < 16; i++) {
         const globalIdx = stepPage * 16 + i;
         const ch = globalIdx < pat.length ? pat[globalIdx] : '.';
         const velClass = ch === 'o' ? ' vel-o' : ch === 'x' ? ' vel-x' : ch === 'X' ? ' vel-X' : '';
-        const isNow = s.playing && ((s.step_index ?? -1) === globalIdx);
+        const isNow = s.playing && (focusStep === globalIdx);
+        const dimmed = globalIdx >= voiceLen ? ' dimmed' : '';
         const btn = document.createElement('div');
-        btn.className = 'step-btn' + (i % 4 === 0 && i > 0 ? ' grp' : '') + velClass + (isNow ? ' now' : '');
+        btn.className = 'step-btn' + (i % 4 === 0 && i > 0 ? ' grp' : '') + velClass + dimmed + (isNow ? ' now' : '');
         btn.innerHTML = `<div class="step-led"></div>${globalIdx + 1}<span class="step-vel">${ch}</span>`;
-        btn.onclick = () => ctrl({ action: 'cycle_step', voice: focusVoice, step: globalIdx });
+        btn.onclick = () => ctrl({
+          action: s.accent_paint ? 'toggle_step' : 'cycle_step',
+          voice: focusVoice,
+          step: globalIdx
+        });
         el.appendChild(btn);
       }
     }
@@ -455,6 +556,7 @@
     function renderPads(s) {
       const el = document.getElementById('pads');
       const muted = new Set(s.muted_voices || []);
+      const soloed = new Set(s.soloed_voices || []);
       const active = new Set(s.active_voices || []);
       el.innerHTML = '';
       PAD_SLOTS.forEach((slot, i) => {
@@ -474,8 +576,12 @@
           tb.onclick = () => {
             slotTypeIdx[i] = (slotTypeIdx[i] + 1) % slot.voices.length;
             focusVoice = activeSlotVoice(i)[0];
-            if (lastState) renderPads(lastState);
-            if (lastState) renderSteps(lastState);
+            if (lastState) {
+              document.getElementById('focusLabel').textContent = focusVoice;
+              syncVoiceLastStepInput(lastState);
+              renderPads(lastState);
+              renderSteps(lastState);
+            }
           };
           hdr.appendChild(tb);
         } else {
@@ -484,21 +590,30 @@
           hdr.appendChild(sp);
         }
 
+        const msWrap = document.createElement('span');
+        msWrap.style.cssText = 'display:inline-flex;gap:2px;';
+        const sb = document.createElement('button');
+        sb.className = 'solo-mini' + (soloed.has(selectedVoice) ? ' soloed' : '');
+        sb.textContent = 'S';
+        sb.onclick = () => ctrl({ action: 'toggle_solo', voice: selectedVoice });
         const mb = document.createElement('button');
         mb.className = 'mute-mini' + (muted.has(selectedVoice) ? ' muted' : '');
         mb.textContent = 'M';
         mb.onclick = () => ctrl({ action: 'toggle_mute', voice: selectedVoice });
-        hdr.appendChild(mb);
+        msWrap.append(sb, mb);
+        hdr.appendChild(msWrap);
         col.appendChild(hdr);
 
         const pad = document.createElement('div');
         pad.className = 'pad'
           + (focusVoice === selectedVoice ? ' focus' : '')
           + (activeEntry ? ' hit' : '')
-          + (muted.has(displayVoice) ? ' muted' : '');
+          + (soloed.has(displayVoice) ? ' soloed' : '')
+          + ((muted.has(displayVoice) || (soloed.size > 0 && !soloed.has(displayVoice))) ? ' muted' : '');
         pad.innerHTML = `<span>${displayLabel}</span><small>#${displayNote}</small>`;
         pad.onclick = () => {
           focusVoice = selectedVoice;
+          if (lastState) syncVoiceLastStepInput(lastState);
           ctrl({ action: 'trigger_voice', voice: selectedVoice, velocity: 110 });
         };
         col.appendChild(pad);

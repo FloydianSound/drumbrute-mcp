@@ -1,4 +1,6 @@
-use crate::drumbrute::{Pattern, PatternMode, PatternStore, SavedPattern, TransitionMode, VOICES};
+use crate::drumbrute::{
+    Pattern, PatternMode, PatternStore, SavedPattern, Song, TimeDivision, TransitionMode, VOICES,
+};
 use crate::mcp::{JsonRpcRequest, handle_rpc};
 use crate::sequencer::{ClockSource, SequencerHandle};
 use axum::extract::{Path, State};
@@ -32,6 +34,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/patterns", get(api_patterns_list).post(api_patterns_save))
         .route("/api/patterns/{name}", delete(api_patterns_delete))
         .route("/api/patterns/{name}/load", post(api_patterns_load))
+        .route("/api/songs", get(api_songs_list).post(api_songs_save))
+        .route("/api/songs/{name}", delete(api_songs_delete))
+        .route("/api/songs/{name}/play", post(api_songs_play))
         .route("/api/hardware", get(api_hardware_get))
         .route("/api/hardware/sync", post(api_hardware_sync))
         .route("/api/hardware/param", post(api_hardware_param))
@@ -104,6 +109,9 @@ async fn api_patterns_list(State(app): State<AppState>) -> Json<Value> {
 struct SavePatternReq {
     name: String,
     include_bpm: Option<bool>,
+    bank: Option<u8>,
+    slot: Option<u8>,
+    patch_sheet: Option<BTreeMap<String, f32>>,
 }
 
 async fn api_patterns_save(
@@ -111,11 +119,16 @@ async fn api_patterns_save(
     Json(req): Json<SavePatternReq>,
 ) -> impl IntoResponse {
     let (pat, bpm) = {
-        let st = app.seq.state.lock().unwrap();
+        let mut st = app.seq.state.lock().unwrap();
+        if let Some(ps) = req.patch_sheet.clone() {
+            st.current.patch_sheet = ps;
+        }
         (st.current.clone(), st.bpm)
     };
     let include_bpm = req.include_bpm.unwrap_or(true);
-    let entry = SavedPattern::from_pattern(req.name, &pat, include_bpm.then_some(bpm));
+    let mut entry = SavedPattern::from_pattern(req.name, &pat, include_bpm.then_some(bpm));
+    entry.bank = req.bank;
+    entry.slot = req.slot;
     let (saved, list) = {
         let mut store = app.patterns.lock().unwrap();
         match store.save(entry) {
@@ -139,6 +152,7 @@ async fn api_patterns_save(
 struct LoadPatternReq {
     transition: Option<TransitionMode>,
     apply_bpm: Option<bool>,
+    sync_hardware: Option<bool>,
 }
 
 async fn api_patterns_load(
@@ -166,6 +180,11 @@ async fn api_patterns_load(
         && let Some(bpm) = saved.bpm
     {
         app.seq.set_bpm(bpm);
+    }
+    if req.sync_hardware == Some(true)
+        && let (Some(bank), Some(slot)) = (saved.bank, saved.slot)
+    {
+        let _ = app.seq.send_hardware_program(bank, slot);
     }
     let transition = req.transition.unwrap_or(TransitionMode::NextBar);
     {
@@ -212,6 +231,88 @@ async fn api_patterns_delete(
         StatusCode::OK,
         Json(json!({ "deleted": name, "patterns": list })),
     )
+}
+
+async fn api_songs_list(State(app): State<AppState>) -> Json<Value> {
+    let songs = app.patterns.lock().unwrap().list_songs();
+    Json(json!({ "songs": songs }))
+}
+
+async fn api_songs_save(
+    State(app): State<AppState>,
+    Json(req): Json<Song>,
+) -> impl IntoResponse {
+    let (saved, songs) = {
+        let mut store = app.patterns.lock().unwrap();
+        match store.save_song(req) {
+            Ok(saved) => (saved, store.list_songs()),
+            Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+        }
+    };
+    app.seq
+        .state
+        .lock()
+        .unwrap()
+        .push_midi_log("UI", format!("Saved song '{}'", saved.name));
+    app.seq.notify_state();
+    (StatusCode::OK, Json(json!({ "saved": saved, "songs": songs })))
+}
+
+async fn api_songs_delete(
+    State(app): State<AppState>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    let (deleted, songs) = {
+        let mut store = app.patterns.lock().unwrap();
+        match store.delete_song(&name) {
+            Ok(d) => (d, store.list_songs()),
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                );
+            }
+        }
+    };
+    if !deleted {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("song '{name}' not found") })),
+        );
+    }
+    app.seq
+        .state
+        .lock()
+        .unwrap()
+        .push_midi_log("UI", format!("Deleted song '{name}'"));
+    app.seq.notify_state();
+    (
+        StatusCode::OK,
+        Json(json!({ "deleted": name, "songs": songs })),
+    )
+}
+
+async fn api_songs_play(
+    State(app): State<AppState>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    let res = {
+        let store = app.patterns.lock().unwrap();
+        let Some(song) = store.get_song(&name).cloned() else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("song '{name}' not found") })),
+            );
+        };
+        app.seq.start_song(&song, &store)
+    };
+    match res {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(app.seq.snapshot()).unwrap()),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
 }
 
 async fn api_hardware_get(State(app): State<AppState>) -> Json<Value> {
@@ -299,11 +400,19 @@ struct ControlReq {
     delta: Option<f64>,
     voice: Option<String>,
     clock_source: Option<ClockSource>,
+    time_division: Option<TimeDivision>,
     value: Option<u8>,
+    swing: Option<u8>,
+    randomness: Option<u8>,
     velocity: Option<u8>,
     step: Option<usize>,
     steps: Option<usize>,
+    last_step: Option<usize>,
+    length: Option<usize>,
+    from_bar: Option<usize>,
+    to_bar: Option<usize>,
     param: Option<u8>,
+    patch_sheet: Option<BTreeMap<String, f32>>,
 }
 
 async fn api_control(
@@ -312,7 +421,11 @@ async fn api_control(
 ) -> impl IntoResponse {
     match req.action.as_str() {
         "play" => app.seq.play(),
+        "pause" => app.seq.pause(),
         "stop" => app.seq.stop(),
+        "tap_tempo" => {
+            app.seq.tap_tempo();
+        }
         "toggle_rec" => {
             app.seq.toggle_recording();
         }
@@ -324,6 +437,48 @@ async fn api_control(
                 );
             };
             if let Err(e) = app.seq.set_clock_source(src) {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+            }
+        }
+        "set_swing" => {
+            let val = req.swing.or(req.value).unwrap_or(50);
+            app.seq.set_swing(val, req.voice.as_deref());
+        }
+        "set_randomness" => {
+            let val = req.randomness.or(req.value).unwrap_or(0);
+            app.seq.set_randomness(val, req.voice.as_deref());
+        }
+        "set_time_division" => {
+            let Some(div) = req.time_division else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "missing 'time_division'" })),
+                );
+            };
+            app.seq.set_time_division(div);
+        }
+        "toggle_polyrhythm" => {
+            app.seq.toggle_polyrhythm();
+        }
+        "set_voice_last_step" => {
+            let Some(voice) = req.voice else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "missing 'voice'" })),
+                );
+            };
+            let len = req
+                .last_step
+                .or(req.steps)
+                .or_else(|| req.value.map(usize::from))
+                .unwrap_or(0);
+            if let Err(e) = app.seq.set_voice_last_step(&voice, len) {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+            }
+        }
+        "set_step_repeat" => {
+            let len = req.length.or(req.steps).or_else(|| req.value.map(usize::from));
+            if let Err(e) = app.seq.set_step_repeat(len) {
                 return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
             }
         }
@@ -346,7 +501,42 @@ async fn api_control(
                 app.seq.cycle_step(&v, step);
             }
         }
+        "set_step_velocity" => {
+            let (Some(v), Some(step)) = (req.voice, req.step) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "missing 'voice' or 'step'" })),
+                );
+            };
+            let vel = req.velocity.or(req.value).unwrap_or(0);
+            app.seq.set_step_velocity(&v, step, vel);
+        }
         "clear_pattern" => app.seq.clear_pattern(),
+        "clear_voice" => {
+            if let Some(v) = req.voice {
+                app.seq.clear_voice(&v);
+            }
+        }
+        "copy_bar" => {
+            let from_bar = req.from_bar.unwrap_or(0);
+            let to_bar = req.to_bar.unwrap_or(1);
+            if let Err(e) = app.seq.copy_bar(from_bar, to_bar) {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+            }
+        }
+        "toggle_accent_paint" => {
+            app.seq.toggle_accent_paint();
+        }
+        "stop_song" => app.seq.stop_song(),
+        "set_patch_sheet" => {
+            let Some(ps) = req.patch_sheet else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "missing 'patch_sheet'" })),
+                );
+            };
+            app.seq.set_patch_sheet(ps);
+        }
         "set_steps" => {
             let steps = req.steps.unwrap_or(16);
             if let Err(e) = app.seq.set_steps(steps) {
@@ -389,6 +579,13 @@ async fn api_control(
                 app.seq.notify_state();
             }
         }
+        "toggle_solo" => {
+            if let Some(v) = req.voice {
+                app.seq.toggle_solo(&v);
+            }
+        }
+        "clear_solo" => app.seq.clear_solo(),
+        "clear_mute_solo" => app.seq.clear_mute_solo(),
         "unmute_all" => {
             app.seq.state.lock().unwrap().muted.clear();
             app.seq.notify_state();

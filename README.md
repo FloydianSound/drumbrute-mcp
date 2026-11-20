@@ -42,14 +42,14 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 - **Traktor Pro 4 / Ableton Link → AI Sequencer + DrumBrute (`--clock-source link --send-clock`)**:
   Set DrumBrute **Sync** to **USB**. `drumbrute-mcp` joins Link with Start/Stop sync enabled, snaps to Link's 4-beat bar phase, and forwards `0xF8`/`0xFA`/`0xFC` to the DrumBrute (and responds to DrumBrute `Transports = Both` Play/Stop CCs `54`/`51` & MMC).
 - **Hardware Performance & Built-In MCC / SysEx Controls (Active in All Clock Modes):**
-  Pressing **● Record** (`MMC 06 06`/`06 07`) arms live half-step quantized 17-voice pad overdubbing (`36–52`), and swiping the **Roller** strip (`CC 9`, or synced `0x4125`) triggers live quantized stutters (`1/4`–`1/32`) with optional **`TX→HW`** forwarding to the DrumBrute's hardware looper. The Web UI (`http://127.0.0.1:8765/`) streams real-time SSE state updates (`GET /api/events`), supports `16/32/48/64` step pages with `. → x → X → o` velocity cycling, auto-flashing `Type` pads, JSON preset save/load/delete, hardware Bank/Pattern/Song recall (`CC 0 + PC` / `0xF3`), and a full **43-register bidirectional Arturia `0x41` SysEx MCC panel** (`Sync All`, live firmware inquiry, auto-syncing `DrumMap`, MIDI channel, and Roller CC) so Linux and Windows 11 work standalone without Arturia MCC.
+  Pressing **● Record** (`MMC 06 06`/`06 07`) arms live half-step quantized 17-voice pad overdubbing (`36–52`), and swiping the **Roller** strip (`CC 9`, or synced `0x4125`) triggers live quantized stutters (`1/4`–`1/32`) with optional **`TX→HW`** forwarding to the DrumBrute's hardware looper. The Web UI (`http://127.0.0.1:8765/`) streams real-time SSE state updates (`GET /api/events`), adds full **Sequencer Performance Parity** (**Swing** `50–75%` global & per-voice, **Randomness** `0–100%` hit/velocity humanize, **Polyrhythm / Last Step** `1–64`, **Time Divisions** `1/8`–`1/32` & triplets, **Step Repeat** `1–4` step hold loop, **Pause/Continue** `0xFB`, **Tap Tempo**, **Solo** + `Clear M/S`, **Accent Paint**, **Erase Voice**, and **Copy Bar**), supports `16/32/48/64` step pages with `. → x → X → o` velocity cycling, auto-flashing `Type` pads, Bank `A–D × 16` presets + **Song Chains**, and a full **43-register bidirectional Arturia `0x41` SysEx MCC panel** (`Sync All`, live firmware inquiry, auto-syncing `DrumMap`, MIDI channel, and Roller CC) so Linux and Windows 11 work standalone without Arturia MCC.
 
 ## MCP Tools
 
-- `get_state` — Current BPM, bar/step, active pattern (`X`/`x`/`o`/`.`), muted voices, and all 17 DrumBrute voices.
-- `queue_pattern` — Queue a new beat with bar-quantized transitions (`immediate`, `next_bar`, `fill_1bar`, `morph_4bars`) and `replace`/`layer` modes.
-- `transport` — `play`, `stop`, `set_bpm`, `nudge_ms` (manual phase beatmatch), and `revert` (undo to previous beat).
-- `mute_voices` — Live mute/unmute per voice.
+- `get_state` — Current BPM, bar/step, active pattern (`X`/`x`/`o`/`.`), muted/soloed voices, swing/randomness/polyrhythm/time division, and all 17 DrumBrute voices.
+- `queue_pattern` — Queue a new beat with bar-quantized transitions (`immediate`, `next_bar`, `fill_1bar`, `morph_4bars`), `replace`/`layer` modes, and optional `swing`, `randomness`, `time_division`, `polyrhythm`, and `voice_lengths`.
+- `transport` — `play`, `pause`, `stop`, `set_bpm`, `nudge_ms` (manual phase beatmatch), and `revert` (undo to previous beat).
+- `mute_voices` — Live mute/unmute and solo/unsolo per voice (`mute`, `unmute`, `clear_all`, `solo`, `unsolo`, `clear_solo`).
 
 ## Optional: Running a Local LLM Directly on the DJ PC
 
