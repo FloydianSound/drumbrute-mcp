@@ -126,7 +126,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.send_clock
     };
 
-    let link = Some(Arc::new(LinkBridge::new(cli.bpm)));
+    let link = Some(Arc::new(LinkBridge::new_with_enabled(
+        cli.bpm,
+        cli.clock_source != ClockSource::Internal,
+    )));
 
     let (_midi_in_guard, midi_in_name, input_rx) = if cli.dry_run {
         if cli.clock_source == ClockSource::Drumbrute {

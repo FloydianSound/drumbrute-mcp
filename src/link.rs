@@ -10,15 +10,29 @@ pub struct LinkBridge {
 }
 
 impl LinkBridge {
+    #[cfg(test)]
     pub fn new(initial_bpm: f64) -> Self {
+        Self::new_with_enabled(initial_bpm, true)
+    }
+
+    pub fn new_with_enabled(initial_bpm: f64, enabled: bool) -> Self {
         let clamped = initial_bpm.clamp(40.0, 240.0);
         let link = AblLink::new(clamped);
-        link.enable(true);
         link.enable_start_stop_sync(true);
+        link.enable(enabled);
         Self {
             link,
             session: Mutex::new(SessionState::new()),
         }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.link.enable(enabled);
+    }
+
+    #[cfg(test)]
+    pub fn is_enabled(&self) -> bool {
+        self.link.is_enabled()
     }
 
     pub fn peers(&self) -> u64 {

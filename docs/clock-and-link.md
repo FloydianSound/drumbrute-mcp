@@ -10,6 +10,8 @@
 | `link` | Ableton Link (e.g. Traktor Pro 4) | `USB` (recommended with `--send-clock`) | Optional | **Follows** Link BPM + 4-beat phase; UI/MCP `set_bpm` pushes to Link |
 | `drumbrute` | DrumBrute hardware Tempo knob | **`INT` (Internal)** | **Auto-disabled** (prevents clock loops) | **Pushes** smoothed BPM to Link |
 
+> Runtime Web UI switching (`INT` / `LINK` / `DB→LINK`) enables or disables Ableton Link cleanly while preserving live Link transport (switching to `LINK` syncs BPM and joins active Link playback without stopping peers).
+
 ## 2. DrumBrute Tempo Master (`--clock-source drumbrute`)
 
 Use this when you want the DrumBrute's physical **Rate/Tempo** knob and **Play/Stop** buttons to drive both the AI sequencer and Traktor Pro 4 / Resolume over Ableton Link:

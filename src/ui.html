@@ -152,10 +152,10 @@
           <span id="rollState">OFF</span>
         </div>
         <div class="roller-strip">
-          <div id="rz-quarter" class="rzone" onpointerdown="roll(25)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/4<br><small>CC9=25</small></div>
-          <div id="rz-eighth" class="rzone" onpointerdown="roll(50)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/8<br><small>CC9=50</small></div>
-          <div id="rz-sixteenth" class="rzone" onpointerdown="roll(75)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/16<br><small>CC9=75</small></div>
-          <div id="rz-thirty_second" class="rzone" onpointerdown="roll(100)" onpointerup="roll(0)" onpointerleave="rollRelease()">1/32<br><small>CC9=100</small></div>
+          <div id="rz-quarter" class="rzone" onpointerdown="roll(25)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/4<br><small>CC9=25</small></div>
+          <div id="rz-eighth" class="rzone" onpointerdown="roll(50)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/8<br><small>CC9=50</small></div>
+          <div id="rz-sixteenth" class="rzone" onpointerdown="roll(75)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/16<br><small>CC9=75</small></div>
+          <div id="rz-thirty_second" class="rzone" onpointerdown="roll(100)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/32<br><small>CC9=100</small></div>
         </div>
         <div class="status" style="margin-top:8px;">Hold a strip zone to stutter live · release for <code>0</code></div>
       </div>
@@ -256,7 +256,9 @@
       document.getElementById('patName').textContent = s.pattern_name;
       document.getElementById('queuedInfo').textContent = s.queued_pattern ? `(Next: ${s.queued_pattern})` : '';
       document.getElementById('focusLabel').textContent = focusVoice;
-      document.getElementById('portInfo').textContent = s.midi_in_port ? '24:0 IN+OUT' : s.midi_port;
+      document.getElementById('portInfo').textContent = s.midi_in_port
+        ? (s.midi_in_port === s.midi_port ? `${s.midi_port} (IN+OUT)` : `${s.midi_port} · IN: ${s.midi_in_port}`)
+        : s.midi_port;
       document.getElementById('midiMeta').textContent = `send_clock=${s.send_clock} · peers=${s.link_peers}`;
 
       document.getElementById('recBtn').className = s.recording ? 'rec-on' : '';
@@ -376,12 +378,27 @@
     }
 
     async function ctrl(payload) {
-      await fetch('/api/control', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify(payload)
-      });
-      await refresh();
+      const st = document.getElementById('promptStatus');
+      try {
+        const r = await fetch('/api/control', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify(payload)
+        });
+        if (!r.ok) {
+          let msg = `HTTP ${r.status}`;
+          try {
+            const err = await r.json();
+            if (err && err.error) msg = err.error;
+          } catch (_) {}
+          st.textContent = `Control error: ${msg}`;
+        } else if (st.textContent.startsWith('Control error:')) {
+          st.textContent = 'Ready.';
+        }
+        await refresh();
+      } catch (e) {
+        st.textContent = `Network error: ${e}`;
+      }
     }
 
     async function sendPrompt() {

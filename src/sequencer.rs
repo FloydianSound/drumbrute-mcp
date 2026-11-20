@@ -477,29 +477,39 @@ impl SequencerHandle {
     }
 
     fn play_local(&self, push_link: bool) {
-        let mut st = self.state.lock().unwrap();
-        if st.start_playback() {
-            st.push_midi_log("SYS", "Transport Play");
-            if st.send_clock && st.clock_source == ClockSource::Internal {
-                self.sink.send_start();
+        let active_clock = {
+            let mut st = self.state.lock().unwrap();
+            if st.start_playback() {
+                st.push_midi_log("SYS", "Transport Play");
+                if st.send_clock && st.clock_source == ClockSource::Internal {
+                    self.sink.send_start();
+                }
             }
-        }
-        drop(st);
-        if push_link && let Some(link) = &self.link {
+            st.clock_source
+        };
+        if push_link
+            && active_clock != ClockSource::Internal
+            && let Some(link) = &self.link
+        {
             link.set_is_playing(true);
         }
     }
 
     fn stop_local(&self, push_link: bool) {
-        let mut st = self.state.lock().unwrap();
-        if st.stop_playback(self.sink.as_ref()) {
-            st.push_midi_log("SYS", "Transport Stop");
-            if st.send_clock {
-                self.sink.send_stop();
+        let active_clock = {
+            let mut st = self.state.lock().unwrap();
+            if st.stop_playback(self.sink.as_ref()) {
+                st.push_midi_log("SYS", "Transport Stop");
+                if st.send_clock {
+                    self.sink.send_stop();
+                }
             }
-        }
-        drop(st);
-        if push_link && let Some(link) = &self.link {
+            st.clock_source
+        };
+        if push_link
+            && active_clock != ClockSource::Internal
+            && let Some(link) = &self.link
+        {
             link.set_is_playing(false);
         }
     }
@@ -533,10 +543,14 @@ impl SequencerHandle {
         st.push_midi_log("SYS", format!("Clock -> {source:?}"));
         drop(st);
         if let Some(link) = &self.link {
-            link.set_is_playing(false);
-            if source == ClockSource::Link {
-                let bpm = link.tempo();
-                self.state.lock().unwrap().bpm = bpm.clamp(40.0, 240.0);
+            match source {
+                ClockSource::Internal => link.set_enabled(false),
+                ClockSource::Link => {
+                    link.set_enabled(true);
+                    let bpm = link.tempo();
+                    self.state.lock().unwrap().bpm = bpm.clamp(40.0, 240.0);
+                }
+                ClockSource::Drumbrute => link.set_enabled(true),
             }
         }
         Ok(source)
@@ -567,12 +581,12 @@ impl SequencerHandle {
 
     pub fn set_bpm(&self, bpm: f64) -> f64 {
         let clamped = bpm.clamp(40.0, 240.0);
-        let source = {
+        let active_clock = {
             let mut st = self.state.lock().unwrap();
             st.bpm = clamped;
             st.clock_source
         };
-        if source == ClockSource::Link
+        if active_clock == ClockSource::Link
             && let Some(link) = &self.link
         {
             link.set_tempo(clamped);
@@ -707,14 +721,13 @@ fn run_sequencer_loop(handle: &SequencerHandle) {
         match source {
             ClockSource::Drumbrute => {
                 was_link_playing = false;
-                if let Some(link) = &handle.link {
-                    last_link_playing = link.is_playing();
-                }
+                last_link_playing = false;
                 next_tick = Instant::now();
                 std::thread::sleep(Duration::from_millis(25));
             }
             ClockSource::Internal => {
                 was_link_playing = false;
+                last_link_playing = false;
                 let pulse_dur = Duration::from_secs_f64(60.0 / (bpm * 24.0));
                 if playing {
                     if send_clock {
@@ -1233,5 +1246,67 @@ mod tests {
                 .iter()
                 .any(|e| e.dir == "OUT" && e.summary.contains("kick1"))
         );
+    }
+
+    #[test]
+    fn internal_clock_play_stop_leaves_link_unaffected() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let link = Arc::new(LinkBridge::new(128.0));
+        let disabled_link = LinkBridge::new_with_enabled(128.0, false);
+        assert!(!disabled_link.is_enabled());
+
+        let seq = SequencerHandle::with_clock(
+            128.0,
+            DrumMap::default(),
+            sink,
+            false,
+            ClockSource::Internal,
+            Some(link.clone()),
+            None,
+        );
+
+        seq.play();
+        seq.set_bpm(136.0);
+        assert!(!link.is_playing());
+        assert!((link.tempo() - 128.0).abs() < 0.01);
+
+        seq.stop();
+        assert!(!link.is_playing());
+
+        // Even if Link transport is already active externally, Internal play/stop does not clobber it.
+        link.set_is_playing(true);
+        seq.play();
+        assert!(link.is_playing());
+        seq.stop();
+        assert!(link.is_playing());
+    }
+
+    #[test]
+    fn switching_to_link_preserves_active_link_transport() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let link = Arc::new(LinkBridge::new(128.0));
+        link.set_tempo(134.0);
+        link.set_is_playing(true);
+
+        let seq = SequencerHandle::with_clock(
+            128.0,
+            DrumMap::default(),
+            sink,
+            false,
+            ClockSource::Internal,
+            Some(link.clone()),
+            None,
+        );
+
+        seq.set_clock_source(ClockSource::Link).unwrap();
+        assert!(link.is_enabled());
+        assert!(link.is_playing());
+        let snap = seq.snapshot();
+        assert_eq!(snap.clock_source, ClockSource::Link);
+        assert!((snap.bpm - 134.0).abs() < 0.01);
+
+        seq.set_clock_source(ClockSource::Internal).unwrap();
+        assert!(!link.is_enabled());
+        assert!(link.is_playing());
     }
 }
