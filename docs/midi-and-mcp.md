@@ -26,13 +26,15 @@ Override with `--drum-map <path.json>`:
 
 ## 2. Step Notation & Transitions
 
-Each voice string accepts `16`, `32`, or `64` non-whitespace characters (shorter strings tile across the pattern):
+Each voice string accepts `16`, `32`, `48`, or `64` non-whitespace characters (shorter strings tile across the pattern):
 - `X` = accent (`120`)
 - `x` = normal (`90`)
 - `o` = ghost (`45`)
 - `.`, `-`, `_` = rest (`0`)
 
-**Transition modes** (`queue_pattern` / Web UI dropdown):
+Clicking steps in the Web UI cycles velocities `.` (`0`) → `x` (`90`) → `X` (`120`) → `o` (`45`) → `.` (`0`).
+
+**Transition modes** (`queue_pattern` / pattern preset Load / Web UI dropdown):
 - `immediate` — swap right away.
 - `next_bar` — swap cleanly on beat 1 of the next bar.
 - `fill_1bar` — play a generated 1-bar turnaround fill, then drop the target pattern on the following bar.
@@ -41,14 +43,19 @@ Each voice string accepts `16`, `32`, or `64` non-whitespace characters (shorter
 ## 3. HTTP & MCP Endpoints
 
 When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.0:8765`) serves:
-- `GET /` — Interactive DrumBrute Hardware Controller & DJ Web UI (`src/ui.html`: clock switcher `INT` / `LINK` / `DB→LINK`, `1/4–1/32` Roller touch strip, 16-step editor, `1×12` pads + `Type` toggles, and live MIDI monitor).
-- `GET /api/state` — JSON `SequencerSnapshot` (`playing`, `recording`, `roller_division`, `bpm`, `bar`, `step_in_bar`, `pattern_name`, `pattern_notation`, `clock_source`, `send_clock`, `link_peers`, `midi_port`, `midi_in_port`, `muted_voices`, `active_voices`, `recent_midi`).
-- `POST /api/control` — `{ "action": "play" | "stop" | "toggle_rec" | "set_clock_source" | "set_roller" | "trigger_voice" | "toggle_step" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
+- `GET /` — Interactive DrumBrute Hardware Controller & DJ Web UI (`src/ui.html`: real-time SSE updates, clock switcher `INT` / `LINK` / `DB→LINK`, Arturia `0x41` SysEx quick-toggles, `1/4–1/32` Roller touch strip, `16/32/48/64` step pages with `.→x→X→o` velocity cycling, auto-flashing `1×12` `Type` pads, pattern presets, Clear button, and live MIDI monitor).
+- `GET /api/state` — JSON `SequencerSnapshot` (`playing`, `recording`, `roller_division`, `bpm`, `bar`, `step_in_bar`, `step_index`, `pattern_name`, `pattern_steps`, `pattern_notation`, `clock_source`, `send_clock`, `link_peers`, `midi_port`, `midi_in_port`, `muted_voices`, `active_voices`, `recent_midi`).
+- `GET /api/events` — Server-Sent Events (`text/event-stream`) pushing `SequencerSnapshot` JSON immediately on step ticks, Roller hits/releases, hardware `NoteOn` flashes (~120 ms), transport/clock switches, and Web UI / MCP actions.
+- `GET /api/patterns` — List saved pattern presets from `--patterns-file` (`drumbrute-patterns.json`).
+- `POST /api/patterns` — `{ "name": "...", "include_bpm": true }` saves the current pattern + optional BPM.
+- `POST /api/patterns/{name}/load` — `{ "transition": "next_bar", "apply_bpm": false }` queues a saved preset through `TransitionMode`.
+- `DELETE /api/patterns/{name}` — Deletes a saved pattern preset from disk.
+- `POST /api/control` — `{ "action": "play" | "stop" | "toggle_rec" | "set_clock_source" | "set_roller" | "trigger_voice" | "toggle_step" | "cycle_step" | "clear_pattern" | "set_steps" | "sysex_param" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
 - `POST /api/prompt` — `{ "prompt": "...", "transition": "fill_1bar" }` → forwards to `--llm-url` (`--llm-model`) and queues the returned pattern.
 - `POST /mcp` — Streamable HTTP JSON-RPC 2.0 MCP endpoint (same tools as `--mcp-stdio`).
 
 ### MCP Tools (`tools/list`)
 - `get_state` — Current snapshot, all 17 voices, and notation legend.
-- `queue_pattern` — Queue `voices`, `name`, `steps` (`16|32|64`), `transition`, `mode` (`replace|layer`), and optional `bpm`.
+- `queue_pattern` — Queue `voices`, `name`, `steps` (`16|32|48|64`), `transition`, `mode` (`replace|layer`), and optional `bpm`.
 - `transport` — `play`, `stop`, `set_bpm`, `nudge_ms`, `revert`.
 - `mute_voices` — `mute`, `unmute`, `clear_all`.

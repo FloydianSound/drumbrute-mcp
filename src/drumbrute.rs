@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 pub const DEFAULT_MIDI_CHANNEL: u8 = 9; // MIDI Channel 10 (0-indexed)
 
@@ -113,13 +114,15 @@ impl Pattern {
             .max(1);
 
         let steps = explicit_steps.unwrap_or(inferred_steps);
-        if !matches!(steps, 16 | 32 | 64) && explicit_steps.is_some() {
-            return Err(format!("steps must be 16, 32, or 64 (got {steps})"));
+        if !matches!(steps, 16 | 32 | 48 | 64) && explicit_steps.is_some() {
+            return Err(format!("steps must be 16, 32, 48, or 64 (got {steps})"));
         }
         let steps = if steps <= 16 {
             16
         } else if steps <= 32 {
             32
+        } else if steps <= 48 {
+            48
         } else {
             64
         };
@@ -194,6 +197,55 @@ impl Pattern {
             .entry(voice.to_string())
             .or_insert_with(|| vec![0; self.steps]);
         track[idx] = if track[idx] > 0 { 0 } else { 90 };
+    }
+
+    /// Cycle a step through 0 (.) -> 90 (x) -> 120 (X) -> 45 (o) -> 0 (.).
+    pub fn cycle_step(&mut self, voice: &str, step_index: usize) -> u8 {
+        let steps = self.steps.max(1);
+        let idx = step_index % steps;
+        let next = {
+            let track = self
+                .tracks
+                .entry(voice.to_string())
+                .or_insert_with(|| vec![0; steps]);
+            let v = match track[idx] {
+                0 => 90,
+                1..=65 => 0,
+                66..=105 => 120,
+                106.. => 45,
+            };
+            track[idx] = v;
+            v
+        };
+        if next == 0
+            && self
+                .tracks
+                .get(voice)
+                .is_some_and(|t| t.iter().all(|&v| v == 0))
+        {
+            self.tracks.remove(voice);
+        }
+        next
+    }
+
+    /// Remove all hits across every voice while preserving step length.
+    pub fn clear(&mut self) {
+        self.tracks.clear();
+        self.name = "cleared".into();
+    }
+
+    /// Resize step count to 16, 32, 48, or 64, tiling or truncating existing tracks.
+    pub fn resize_steps(&mut self, new_steps: usize) -> Result<(), String> {
+        if !matches!(new_steps, 16 | 32 | 48 | 64) {
+            return Err(format!(
+                "steps must be 16, 32, 48, or 64 (got {new_steps})"
+            ));
+        }
+        for vels in self.tracks.values_mut() {
+            *vels = tile_steps(vels, new_steps);
+        }
+        self.steps = new_steps;
+        Ok(())
     }
 
     /// Return the hits `(voice, velocity)` at `step_index` (wrapped modulo `self.steps`).
@@ -282,6 +334,102 @@ impl Pattern {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SavedPattern {
+    pub name: String,
+    pub bpm: Option<f64>,
+    pub steps: usize,
+    pub voices: BTreeMap<String, String>,
+}
+
+impl SavedPattern {
+    pub fn from_pattern(name: impl Into<String>, pat: &Pattern, bpm: Option<f64>) -> Self {
+        Self {
+            name: name.into(),
+            bpm,
+            steps: pat.steps,
+            voices: pat.to_notation(),
+        }
+    }
+
+    pub fn to_pattern(&self) -> Result<Pattern, String> {
+        Pattern::from_notation(&self.name, &self.voices, Some(self.steps))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PatternFile {
+    patterns: BTreeMap<String, SavedPattern>,
+}
+
+/// JSON-backed pattern preset library (`drumbrute-patterns.json`).
+pub struct PatternStore {
+    path: PathBuf,
+    patterns: BTreeMap<String, SavedPattern>,
+}
+
+impl PatternStore {
+    pub fn load(path: PathBuf) -> Result<Self, String> {
+        if !path.exists() {
+            return Ok(Self {
+                path,
+                patterns: BTreeMap::new(),
+            });
+        }
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let parsed: PatternFile = serde_json::from_str(&raw)
+            .map_err(|e| format!("invalid pattern JSON {}: {e}", path.display()))?;
+        Ok(Self {
+            path,
+            patterns: parsed.patterns,
+        })
+    }
+
+    pub fn list(&self) -> Vec<SavedPattern> {
+        self.patterns.values().cloned().collect()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&SavedPattern> {
+        self.patterns.get(name)
+    }
+
+    pub fn save(&mut self, mut entry: SavedPattern) -> Result<SavedPattern, String> {
+        let clean = entry.name.trim().to_string();
+        if clean.is_empty() || clean.len() > 64 || clean.contains('/') || clean.contains('\\') {
+            return Err("pattern name must be 1..=64 chars without '/' or '\\'".to_string());
+        }
+        entry.name = clean.clone();
+        self.patterns.insert(clean, entry.clone());
+        self.persist()?;
+        Ok(entry)
+    }
+
+    pub fn delete(&mut self, name: &str) -> Result<bool, String> {
+        if self.patterns.remove(name).is_some() {
+            self.persist()?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        let raw = serde_json::to_string_pretty(&PatternFile {
+            patterns: self.patterns.clone(),
+        })
+        .map_err(|e| format!("failed to serialize patterns: {e}"))?;
+        std::fs::write(&self.path, raw)
+            .map_err(|e| format!("failed to write {}: {e}", self.path.display()))
+    }
+}
+
 fn parse_step_string(s: &str, target_steps: usize) -> Result<Vec<u8>, String> {
     let chars: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
     if chars.is_empty() {
@@ -365,5 +513,59 @@ mod tests {
         pat.record_hit("clap", 4, 120);
         assert_eq!(pat.tracks["clap"][4], 120);
         assert_eq!(pat.to_notation()["clap"].chars().nth(4), Some('X'));
+    }
+
+    #[test]
+    fn cycle_step_and_resize_steps_work() {
+        let mut pat = Pattern::default();
+        assert_eq!(pat.cycle_step("clap", 2), 90);
+        assert_eq!(pat.cycle_step("clap", 2), 120);
+        assert_eq!(pat.cycle_step("clap", 2), 45);
+        assert_eq!(pat.cycle_step("clap", 2), 0);
+        assert!(!pat.tracks.contains_key("clap"));
+
+        assert!(pat.resize_steps(20).is_err());
+        pat.resize_steps(48).unwrap();
+        assert_eq!(pat.steps, 48);
+        assert_eq!(pat.tracks["kick1"].len(), 48);
+        assert_eq!(pat.tracks["kick1"][32], 120);
+
+        pat.clear();
+        assert!(pat.tracks.is_empty());
+        assert_eq!(pat.steps, 48);
+    }
+
+    #[test]
+    fn pattern_store_json_roundtrip_works() {
+        let uniq = format!(
+            "drumbrute_test_patterns_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(uniq);
+        let _ = std::fs::remove_file(&path);
+
+        let mut store = PatternStore::load(path.clone()).unwrap();
+        assert!(store.list().is_empty());
+
+        let mut pat = Pattern::default();
+        pat.resize_steps(32).unwrap();
+        let saved = SavedPattern::from_pattern("acid_set", &pat, Some(134.5));
+        store.save(saved.clone()).unwrap();
+
+        let reloaded = PatternStore::load(path.clone()).unwrap();
+        let got = reloaded.get("acid_set").unwrap();
+        assert_eq!(got, &saved);
+        assert_eq!(got.to_pattern().unwrap().steps, 32);
+
+        let mut store2 = reloaded;
+        assert!(store2.delete("acid_set").unwrap());
+        assert!(!store2.delete("missing").unwrap());
+        assert!(PatternStore::load(path.clone()).unwrap().list().is_empty());
+
+        let _ = std::fs::remove_file(&path);
     }
 }

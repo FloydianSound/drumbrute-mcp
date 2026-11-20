@@ -9,6 +9,7 @@ pub enum MidiEvent {
     Clock,
     Start,
     Stop,
+    SysEx(Vec<u8>),
 }
 
 pub trait MidiSink: Send + Sync {
@@ -17,6 +18,7 @@ pub trait MidiSink: Send + Sync {
     fn send_clock(&self);
     fn send_start(&self);
     fn send_stop(&self);
+    fn send_sysex(&self, data: &[u8]);
     fn port_name(&self) -> &str;
 }
 
@@ -76,6 +78,17 @@ impl MidiSink for DryRunMidiSink {
             eprintln!("[dry-run midi] Stop");
         }
         self.events.lock().unwrap().push(MidiEvent::Stop);
+    }
+
+    fn send_sysex(&self, data: &[u8]) {
+        if self.log_notes {
+            let hex: Vec<String> = data.iter().map(|b| format!("{b:02X}")).collect();
+            eprintln!("[dry-run midi] SysEx {}", hex.join(" "));
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(MidiEvent::SysEx(data.to_vec()));
     }
 
     fn port_name(&self) -> &str {
@@ -180,6 +193,10 @@ impl MidiSink for MidirSink {
 
     fn send_stop(&self) {
         self.send_raw(&[0xFC]);
+    }
+
+    fn send_sysex(&self, data: &[u8]) {
+        self.send_raw(data);
     }
 
     fn port_name(&self) -> &str {
@@ -355,6 +372,43 @@ impl MidirInput {
     }
 }
 
+/// Build a 12-byte Arturia `0x41` parameter write SysEx message for the original DrumBrute.
+pub fn build_arturia_sysex_write(param: u8, value: u8) -> [u8; 12] {
+    [
+        0xF0,
+        0x00,
+        0x20,
+        0x6B,
+        0x7F,
+        0x42,
+        0x02,
+        0x00,
+        0x41,
+        param & 0x7F,
+        value & 0x7F,
+        0xF7,
+    ]
+}
+
+/// Validate a whitelisted DrumBrute `0x41` configuration parameter and return its label.
+pub fn validate_arturia_param(param: u8, value: u8) -> Result<&'static str, String> {
+    match (param, value) {
+        (0x2B, 0) => Ok("Roller MIDI Send = Off"),
+        (0x2B, 1) => Ok("Roller MIDI Send = On"),
+        (0x17, 0) => Ok("HW Seq MIDI Out = Off"),
+        (0x17, 1) => Ok("HW Seq MIDI Out = USB & MIDI"),
+        (0x17, 2) => Ok("HW Seq MIDI Out = MIDI"),
+        (0x17, 3) => Ok("HW Seq MIDI Out = USB"),
+        (0x60, 0) => Ok("Transports = Off"),
+        (0x60, 1) => Ok("Transports = MMC"),
+        (0x60, 2) => Ok("Transports = CC"),
+        (0x60, 3) => Ok("Transports = Both"),
+        _ => Err(format!(
+            "unsupported Arturia DrumBrute param 0x41{param:02x}={value}"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,5 +477,27 @@ mod tests {
             parse_midi_input(&[0xF8], now),
             vec![MidiInputMsg::Clock(MidiClockMsg::Pulse(now))]
         );
+    }
+
+    #[test]
+    fn arturia_sysex_packet_and_allowlist_work() {
+        assert_eq!(
+            build_arturia_sysex_write(0x2B, 1),
+            [0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x41, 0x2B, 0x01, 0xF7]
+        );
+        assert_eq!(
+            validate_arturia_param(0x2B, 1),
+            Ok("Roller MIDI Send = On")
+        );
+        assert_eq!(
+            validate_arturia_param(0x17, 0),
+            Ok("HW Seq MIDI Out = Off")
+        );
+        assert_eq!(
+            validate_arturia_param(0x60, 3),
+            Ok("Transports = Both")
+        );
+        assert!(validate_arturia_param(0x2B, 2).is_err());
+        assert!(validate_arturia_param(0x99, 0).is_err());
     }
 }
