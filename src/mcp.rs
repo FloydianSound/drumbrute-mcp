@@ -163,6 +163,7 @@ fn exec_queue_pattern(seq: &SequencerHandle, args: &Value) -> Result<Value, Stri
         let mut st = seq.state.lock().unwrap();
         st.queue_pattern(pattern, mode, transition);
     }
+    seq.notify_state();
 
     Ok(json!({
         "status": "queued",
@@ -196,8 +197,11 @@ fn exec_transport(seq: &SequencerHandle, args: &Value) -> Result<Value, String> 
             seq.nudge_ms(delta);
         }
         "revert" => {
-            let mut st = seq.state.lock().unwrap();
-            st.revert_pattern()?;
+            {
+                let mut st = seq.state.lock().unwrap();
+                st.revert_pattern()?;
+            }
+            seq.notify_state();
         }
         other => return Err(format!("unknown transport action: {other}")),
     }
@@ -221,6 +225,7 @@ fn exec_mute_voices(seq: &SequencerHandle, args: &Value) -> Result<Value, String
         }
     }
     drop(st);
+    seq.notify_state();
     Ok(json!({ "state": seq.snapshot() }))
 }
 
@@ -246,7 +251,7 @@ pub fn tool_definitions() -> Value {
                         "additionalProperties": { "type": "string" },
                         "description": "Map of DrumBrute voice name (e.g. kick1, snare, clap, hat_closed, hat_open, fm_drum, zap) to 16/32/64-char step string"
                     },
-                    "steps": { "type": "integer", "enum": [16, 32, 64] },
+                    "steps": { "type": "integer", "enum": [16, 32, 48, 64] },
                     "transition": {
                         "type": "string",
                         "enum": ["immediate", "next_bar", "fill_1bar", "morph_4bars"],

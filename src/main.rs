@@ -6,12 +6,12 @@ mod sequencer;
 mod web;
 
 use clap::Parser;
-use drumbrute::DrumMap;
+use drumbrute::{DrumMap, PatternStore};
 use link::LinkBridge;
 use midi::{DryRunMidiSink, MidiInputMsg, MidiSink, MidirInput, MidirSink};
 use sequencer::{ClockSource, SequencerHandle};
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use web::{AppState, build_router};
 
 #[derive(Parser, Debug)]
@@ -76,6 +76,14 @@ struct Cli {
     /// Send MIDI Clock (0xF8) and Start/Stop out to DrumBrute (ignored when --clock-source=drumbrute)
     #[arg(long)]
     send_clock: bool,
+
+    /// JSON file for saving and loading Web UI drum patterns
+    #[arg(
+        long,
+        default_value = "drumbrute-patterns.json",
+        env = "DRUMBRUTE_PATTERNS_FILE"
+    )]
+    patterns_file: PathBuf,
 }
 
 #[tokio::main]
@@ -169,6 +177,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         seq.play();
     }
 
+    let pattern_store = Arc::new(Mutex::new(PatternStore::load(cli.patterns_file.clone())?));
+
     if cli.mcp_stdio {
         mcp::run_stdio_loop(seq).await?;
         return Ok(());
@@ -176,6 +186,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app_state = AppState {
         seq: seq.clone(),
+        patterns: pattern_store,
         llm_url: cli.llm_url.clone(),
         llm_model: cli.llm_model.clone(),
         http_client: reqwest::Client::new(),
@@ -187,6 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("drumbrute-mcp listening on http://{}", cli.listen);
     eprintln!("  Phone/DJ Web UI : http://{}/", cli.listen);
     eprintln!("  HTTP MCP endpoint: http://{}/mcp", cli.listen);
+    eprintln!("  Patterns library : {}", cli.patterns_file.display());
     eprintln!("  MIDI out port    : {}", snap.midi_port);
     if let Some(in_port) = &snap.midi_in_port {
         let note = if snap.clock_source == ClockSource::Drumbrute {

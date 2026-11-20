@@ -1,18 +1,23 @@
-use crate::drumbrute::{Pattern, PatternMode, TransitionMode, VOICES};
+use crate::drumbrute::{Pattern, PatternMode, PatternStore, SavedPattern, TransitionMode, VOICES};
 use crate::mcp::{JsonRpcRequest, handle_rpc};
 use crate::sequencer::{ClockSource, SequencerHandle};
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Json};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct AppState {
     pub seq: SequencerHandle,
+    pub patterns: Arc<Mutex<PatternStore>>,
     pub llm_url: String,
     pub llm_model: String,
     pub http_client: reqwest::Client,
@@ -23,6 +28,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(index_html))
         .route("/mcp", post(mcp_http))
         .route("/api/state", get(api_state))
+        .route("/api/events", get(api_events))
+        .route("/api/patterns", get(api_patterns_list).post(api_patterns_save))
+        .route("/api/patterns/{name}", delete(api_patterns_delete))
+        .route("/api/patterns/{name}/load", post(api_patterns_load))
         .route("/api/control", post(api_control))
         .route("/api/prompt", post(api_prompt))
         .with_state(state)
@@ -46,6 +55,161 @@ async fn api_state(State(app): State<AppState>) -> Json<Value> {
     Json(serde_json::to_value(app.seq.snapshot()).unwrap())
 }
 
+async fn api_events(
+    State(app): State<AppState>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let rx = app.seq.subscribe_state();
+    let stream = futures_util::stream::unfold(
+        (app.seq.clone(), rx, false, false),
+        |(seq, mut rx, sent_initial, flash_clear_pending)| async move {
+            if !sent_initial {
+                let snap = seq.snapshot();
+                let pending = !snap.playing && !snap.active_voices.is_empty();
+                let data = serde_json::to_string(&snap).unwrap_or_default();
+                return Some((Ok(Event::default().data(data)), (seq, rx, true, pending)));
+            }
+
+            if flash_clear_pending {
+                tokio::select! {
+                    res = rx.changed() => {
+                        if res.is_err() {
+                            return None;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(130)) => {}
+                }
+            } else if rx.changed().await.is_err() {
+                return None;
+            }
+
+            let snap = seq.snapshot();
+            let pending = !snap.playing && !snap.active_voices.is_empty();
+            let data = serde_json::to_string(&snap).unwrap_or_default();
+            Some((Ok(Event::default().data(data)), (seq, rx, true, pending)))
+        },
+    );
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+async fn api_patterns_list(State(app): State<AppState>) -> Json<Value> {
+    let list = app.patterns.lock().unwrap().list();
+    Json(json!({ "patterns": list }))
+}
+
+#[derive(Deserialize)]
+struct SavePatternReq {
+    name: String,
+    include_bpm: Option<bool>,
+}
+
+async fn api_patterns_save(
+    State(app): State<AppState>,
+    Json(req): Json<SavePatternReq>,
+) -> impl IntoResponse {
+    let (pat, bpm) = {
+        let st = app.seq.state.lock().unwrap();
+        (st.current.clone(), st.bpm)
+    };
+    let include_bpm = req.include_bpm.unwrap_or(true);
+    let entry = SavedPattern::from_pattern(req.name, &pat, include_bpm.then_some(bpm));
+    let (saved, list) = {
+        let mut store = app.patterns.lock().unwrap();
+        match store.save(entry) {
+            Ok(saved) => (saved, store.list()),
+            Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+        }
+    };
+    {
+        let mut st = app.seq.state.lock().unwrap();
+        st.current.name = saved.name.clone();
+        st.push_midi_log("UI", format!("Saved pattern '{}'", saved.name));
+    }
+    app.seq.notify_state();
+    (
+        StatusCode::OK,
+        Json(json!({ "saved": saved, "patterns": list })),
+    )
+}
+
+#[derive(Deserialize, Default)]
+struct LoadPatternReq {
+    transition: Option<TransitionMode>,
+    apply_bpm: Option<bool>,
+}
+
+async fn api_patterns_load(
+    State(app): State<AppState>,
+    Path(name): Path<String>,
+    Json(req): Json<LoadPatternReq>,
+) -> impl IntoResponse {
+    let saved = app.patterns.lock().unwrap().get(&name).cloned();
+    let Some(saved) = saved else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("pattern '{name}' not found") })),
+        );
+    };
+    let pattern = match saved.to_pattern() {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": e })),
+            );
+        }
+    };
+    if req.apply_bpm == Some(true)
+        && let Some(bpm) = saved.bpm
+    {
+        app.seq.set_bpm(bpm);
+    }
+    let transition = req.transition.unwrap_or(TransitionMode::NextBar);
+    {
+        let mut st = app.seq.state.lock().unwrap();
+        st.queue_pattern(pattern, PatternMode::Replace, transition);
+        st.push_midi_log("UI", format!("Load '{}' ({transition:?})", saved.name));
+    }
+    app.seq.notify_state();
+    (
+        StatusCode::OK,
+        Json(serde_json::to_value(app.seq.snapshot()).unwrap()),
+    )
+}
+
+async fn api_patterns_delete(
+    State(app): State<AppState>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    let (deleted, list) = {
+        let mut store = app.patterns.lock().unwrap();
+        match store.delete(&name) {
+            Ok(d) => (d, store.list()),
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                );
+            }
+        }
+    };
+    if !deleted {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("pattern '{name}' not found") })),
+        );
+    }
+    app.seq
+        .state
+        .lock()
+        .unwrap()
+        .push_midi_log("UI", format!("Deleted pattern '{name}'"));
+    app.seq.notify_state();
+    (
+        StatusCode::OK,
+        Json(json!({ "deleted": name, "patterns": list })),
+    )
+}
+
 #[derive(Deserialize)]
 struct ControlReq {
     action: String,
@@ -56,6 +220,8 @@ struct ControlReq {
     value: Option<u8>,
     velocity: Option<u8>,
     step: Option<usize>,
+    steps: Option<usize>,
+    param: Option<u8>,
 }
 
 async fn api_control(
@@ -90,11 +256,37 @@ async fn api_control(
                 app.seq.toggle_step(&v, step);
             }
         }
-        "revert" => {
-            let mut st = app.seq.state.lock().unwrap();
-            if let Err(e) = st.revert_pattern() {
+        "cycle_step" => {
+            if let (Some(v), Some(step)) = (req.voice, req.step) {
+                app.seq.cycle_step(&v, step);
+            }
+        }
+        "clear_pattern" => app.seq.clear_pattern(),
+        "set_steps" => {
+            let steps = req.steps.unwrap_or(16);
+            if let Err(e) = app.seq.set_steps(steps) {
                 return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
             }
+        }
+        "sysex_param" => {
+            let (Some(param), Some(value)) = (req.param, req.value) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "missing 'param' or 'value'" })),
+                );
+            };
+            if let Err(e) = app.seq.send_arturia_param(param, value) {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+            }
+        }
+        "revert" => {
+            {
+                let mut st = app.seq.state.lock().unwrap();
+                if let Err(e) = st.revert_pattern() {
+                    return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+                }
+            }
+            app.seq.notify_state();
         }
         "nudge_ms" => app.seq.nudge_ms(req.delta_ms.unwrap_or(0)),
         "bpm_delta" => {
@@ -103,14 +295,18 @@ async fn api_control(
         }
         "toggle_mute" => {
             if let Some(v) = req.voice {
-                let mut st = app.seq.state.lock().unwrap();
-                if !st.muted.remove(&v) {
-                    st.muted.insert(v);
+                {
+                    let mut st = app.seq.state.lock().unwrap();
+                    if !st.muted.remove(&v) {
+                        st.muted.insert(v);
+                    }
                 }
+                app.seq.notify_state();
             }
         }
         "unmute_all" => {
             app.seq.state.lock().unwrap().muted.clear();
+            app.seq.notify_state();
         }
         other => {
             return (
@@ -247,6 +443,7 @@ async fn api_prompt(
         let mut st = app.seq.state.lock().unwrap();
         st.queue_pattern(pattern, PatternMode::Replace, transition);
     }
+    app.seq.notify_state();
 
     (
         StatusCode::OK,

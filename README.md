@@ -26,6 +26,7 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 - `--llm-url <URL>` — OpenAI-compatible / Ollama chat completions endpoint (e.g. `http://workstation:11434/v1/chat/completions`).
 - `--llm-model <MODEL>` — Model name passed to `--llm-url`.
 - `--drum-map <PATH>` — Optional JSON file overriding default DrumBrute MIDI channel/note numbers.
+- `--patterns-file <PATH>` — JSON file for saving and loading Web UI drum patterns (default `drumbrute-patterns.json`, env `DRUMBRUTE_PATTERNS_FILE`).
 - `--mcp-stdio` — Run MCP JSON-RPC 2.0 over stdin/stdout for desktop MCP clients.
 
 ## Documentation
@@ -40,8 +41,8 @@ Run `drumbrute-mcp --help` for full parser-driven options:
   Set DrumBrute **Sync** to **Internal**. Turning the DrumBrute's Rate/Tempo knob (`0xF8`) and pressing physical **Play/Stop** locks the AI sequencer and pushes smoothed BPM + Start/Stop into Ableton Link for Traktor Pro 4 / Resolume.
 - **Traktor Pro 4 / Ableton Link → AI Sequencer + DrumBrute (`--clock-source link --send-clock`)**:
   Set DrumBrute **Sync** to **USB**. `drumbrute-mcp` joins Link with Start/Stop sync enabled, snaps to Link's 4-beat bar phase, and forwards `0xF8`/`0xFA`/`0xFC` to the DrumBrute (and responds to DrumBrute `Transports = Both` Play/Stop CCs `54`/`51` & MMC).
-- **Hardware Performance Inputs (Active in All Clock Modes):**
-  Pressing **● Record** (`MMC 06 06`/`06 07`) arms live half-step quantized 17-voice pad overdubbing (`36–52`), and swiping the **Roller** strip (`CC 9`, when enabled in SysEx Controls) triggers live quantized stutters (`1/4`–`1/32`).
+- **Hardware Performance & Built-In SysEx Controls (Active in All Clock Modes):**
+  Pressing **● Record** (`MMC 06 06`/`06 07`) arms live half-step quantized 17-voice pad overdubbing (`36–52`), and swiping the **Roller** strip (`CC 9`) triggers live quantized stutters (`1/4`–`1/32`). The Web UI (`http://127.0.0.1:8765/`) streams real-time SSE state updates (`GET /api/events`), supports `16/32/48/64` step pages with `. → x → X → o` velocity cycling, auto-flashing `Type` pads, JSON preset save/load/delete, and 1-click Arturia `0x41` SysEx quick-toggles (`Roller 0x412b`, `HW Seq Out 0x4117`, `Transports 0x4160`) so Windows 11 works standalone without Arturia MCC.
 
 ## MCP Tools
 
