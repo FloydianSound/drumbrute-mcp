@@ -3,6 +3,7 @@ mod link;
 mod mcp;
 mod midi;
 mod sequencer;
+mod sysex;
 mod web;
 
 use clap::Parser;

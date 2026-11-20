@@ -6,6 +6,9 @@ use std::time::Instant;
 pub enum MidiEvent {
     NoteOn { channel: u8, note: u8, velocity: u8 },
     NoteOff { channel: u8, note: u8 },
+    ControlChange { channel: u8, controller: u8, value: u8 },
+    ProgramChange { channel: u8, program: u8 },
+    SongSelect { song: u8 },
     Clock,
     Start,
     Stop,
@@ -15,6 +18,9 @@ pub enum MidiEvent {
 pub trait MidiSink: Send + Sync {
     fn send_note_on(&self, channel: u8, note: u8, velocity: u8);
     fn send_note_off(&self, channel: u8, note: u8);
+    fn send_cc(&self, channel: u8, controller: u8, value: u8);
+    fn send_program_change(&self, channel: u8, program: u8);
+    fn send_song_select(&self, song: u8);
     fn send_clock(&self);
     fn send_start(&self);
     fn send_stop(&self);
@@ -60,6 +66,37 @@ impl MidiSink for DryRunMidiSink {
             .lock()
             .unwrap()
             .push(MidiEvent::NoteOff { channel, note });
+    }
+
+    fn send_cc(&self, channel: u8, controller: u8, value: u8) {
+        if self.log_notes {
+            eprintln!("[dry-run midi] CC      ch={} cc={} val={}", channel + 1, controller, value);
+        }
+        self.events.lock().unwrap().push(MidiEvent::ControlChange {
+            channel,
+            controller,
+            value,
+        });
+    }
+
+    fn send_program_change(&self, channel: u8, program: u8) {
+        if self.log_notes {
+            eprintln!("[dry-run midi] PC      ch={} prog={}", channel + 1, program);
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(MidiEvent::ProgramChange { channel, program });
+    }
+
+    fn send_song_select(&self, song: u8) {
+        if self.log_notes {
+            eprintln!("[dry-run midi] SongSel song={song}");
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(MidiEvent::SongSelect { song });
     }
 
     fn send_clock(&self) {
@@ -183,6 +220,20 @@ impl MidiSink for MidirSink {
         self.send_raw(&[status, note & 0x7F, 0]);
     }
 
+    fn send_cc(&self, channel: u8, controller: u8, value: u8) {
+        let status = 0xB0 | (channel & 0x0F);
+        self.send_raw(&[status, controller & 0x7F, value & 0x7F]);
+    }
+
+    fn send_program_change(&self, channel: u8, program: u8) {
+        let status = 0xC0 | (channel & 0x0F);
+        self.send_raw(&[status, program & 0x7F]);
+    }
+
+    fn send_song_select(&self, song: u8) {
+        self.send_raw(&[0xF3, song & 0x7F]);
+    }
+
     fn send_clock(&self) {
         self.send_raw(&[0xF8]);
     }
@@ -235,9 +286,15 @@ pub enum MidiInputMsg {
         value: u8,
     },
     Mmc(MmcCommand),
+    ArturiaParamReply {
+        page: u8,
+        param: u8,
+        value: u8,
+    },
+    FirmwareVersion([u8; 4]),
 }
 
-/// Decode a raw MIDI packet into clock/transport, note-on, CC, and MMC SysEx events.
+/// Decode a raw MIDI packet into clock/transport, note-on, CC, MMC, and Arturia SysEx events.
 pub fn parse_midi_input(msg: &[u8], now: Instant) -> Vec<MidiInputMsg> {
     let mut out = Vec::new();
     let mut non_rt = Vec::with_capacity(msg.len());
@@ -252,9 +309,9 @@ pub fn parse_midi_input(msg: &[u8], now: Instant) -> Vec<MidiInputMsg> {
         }
     }
 
-    if non_rt.first() == Some(&0xF0) {
+    if non_rt.first() == Some(&0xF0) && non_rt.last() == Some(&0xF7) {
         // MMC SysEx: F0 7F <device_id> 06 <cmd> F7
-        if non_rt.len() == 6 && non_rt[1] == 0x7F && non_rt[3] == 0x06 && non_rt[5] == 0xF7 {
+        if non_rt.len() == 6 && non_rt[1] == 0x7F && non_rt[3] == 0x06 {
             let cmd = match non_rt[4] {
                 0x01 => Some(MmcCommand::Stop),
                 0x02 => Some(MmcCommand::Play),
@@ -266,6 +323,27 @@ pub fn parse_midi_input(msg: &[u8], now: Instant) -> Vec<MidiInputMsg> {
             if let Some(c) = cmd {
                 out.push(MidiInputMsg::Mmc(c));
             }
+        }
+        // Arturia parameter reply: F0 00 20 6B 7F 42 02 00 <page> <param> <val> F7
+        else if non_rt.len() == 12
+            && non_rt[1..8] == [0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00]
+        {
+            out.push(MidiInputMsg::ArturiaParamReply {
+                page: non_rt[8],
+                param: non_rt[9],
+                value: non_rt[10],
+            });
+        }
+        // Universal Device Inquiry Reply: F0 7E 7F 06 02 00 20 6B <family(4)> <ver(4)> F7
+        else if non_rt.len() == 17
+            && non_rt[1..8] == [0x7E, 0x7F, 0x06, 0x02, 0x00, 0x20, 0x6B]
+        {
+            out.push(MidiInputMsg::FirmwareVersion([
+                non_rt[15],
+                non_rt[14],
+                non_rt[13],
+                non_rt[12],
+            ]));
         }
         return out;
     }
@@ -374,39 +452,12 @@ impl MidirInput {
 
 /// Build a 12-byte Arturia `0x41` parameter write SysEx message for the original DrumBrute.
 pub fn build_arturia_sysex_write(param: u8, value: u8) -> [u8; 12] {
-    [
-        0xF0,
-        0x00,
-        0x20,
-        0x6B,
-        0x7F,
-        0x42,
-        0x02,
-        0x00,
-        0x41,
-        param & 0x7F,
-        value & 0x7F,
-        0xF7,
-    ]
+    crate::sysex::build_write(param, value)
 }
 
-/// Validate a whitelisted DrumBrute `0x41` configuration parameter and return its label.
-pub fn validate_arturia_param(param: u8, value: u8) -> Result<&'static str, String> {
-    match (param, value) {
-        (0x2B, 0) => Ok("Roller MIDI Send = Off"),
-        (0x2B, 1) => Ok("Roller MIDI Send = On"),
-        (0x17, 0) => Ok("HW Seq MIDI Out = Off"),
-        (0x17, 1) => Ok("HW Seq MIDI Out = USB & MIDI"),
-        (0x17, 2) => Ok("HW Seq MIDI Out = MIDI"),
-        (0x17, 3) => Ok("HW Seq MIDI Out = USB"),
-        (0x60, 0) => Ok("Transports = Off"),
-        (0x60, 1) => Ok("Transports = MMC"),
-        (0x60, 2) => Ok("Transports = CC"),
-        (0x60, 3) => Ok("Transports = Both"),
-        _ => Err(format!(
-            "unsupported Arturia DrumBrute param 0x41{param:02x}={value}"
-        )),
-    }
+/// Validate a DrumBrute `0x41` configuration parameter against all 43 registers.
+pub fn validate_arturia_param(param: u8, value: u8) -> Result<String, String> {
+    crate::sysex::validate_param(param, value)
 }
 
 #[cfg(test)]
@@ -486,18 +537,38 @@ mod tests {
             [0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x41, 0x2B, 0x01, 0xF7]
         );
         assert_eq!(
-            validate_arturia_param(0x2B, 1),
-            Ok("Roller MIDI Send = On")
+            validate_arturia_param(0x2B, 1).unwrap(),
+            "Roller MIDI Send = On"
         );
         assert_eq!(
-            validate_arturia_param(0x17, 0),
-            Ok("HW Seq MIDI Out = Off")
+            validate_arturia_param(0x17, 0).unwrap(),
+            "Sequencer Sends MIDI Notes = Off"
         );
         assert_eq!(
-            validate_arturia_param(0x60, 3),
-            Ok("Transports = Both")
+            validate_arturia_param(0x60, 3).unwrap(),
+            "Transports = Both"
         );
         assert!(validate_arturia_param(0x2B, 2).is_err());
         assert!(validate_arturia_param(0x99, 0).is_err());
+
+        let now = Instant::now();
+        assert_eq!(
+            parse_midi_input(
+                &[0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x41, 0x2B, 0x01, 0xF7],
+                now
+            ),
+            vec![MidiInputMsg::ArturiaParamReply {
+                page: 0x41,
+                param: 0x2B,
+                value: 0x01
+            }]
+        );
+        assert_eq!(
+            parse_midi_input(
+                &[0xF0, 0x7E, 0x7F, 0x06, 0x02, 0x00, 0x20, 0x6B, 0x05, 0x00, 0x01, 0x01, 0x00, 0x01, 0x02, 0x01, 0xF7],
+                now
+            ),
+            vec![MidiInputMsg::FirmwareVersion([1, 2, 1, 0])]
+        );
     }
 }

@@ -113,6 +113,11 @@
     .tag { font-weight:700; min-width:34px; }
     .tag-IN { color:var(--ok); } .tag-OUT { color:var(--accent); } .tag-SYS { color:#93c5fd; } .tag-UI { color:#facc15; }
     .status { font-size:0.8rem; color:var(--muted); margin-top:6px; }
+    .hw-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:8px; margin-top:8px; }
+    .hw-item { background:#13161c; border:1px solid #2b313f; border-radius:7px; padding:7px 9px; display:flex; flex-direction:column; gap:4px; }
+    .hw-item label { font-size:0.72rem; color:var(--muted); display:flex; justify-content:space-between; gap:6px; }
+    .hw-item select, .hw-item input { width:100%; padding:5px 7px; font-size:0.8rem; border-radius:5px; background:#0d1016; color:var(--txt); border:1px solid #32394a; }
+    details.card summary { cursor:pointer; font-weight:700; font-size:0.86rem; list-style:none; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
   </style>
 </head>
 <body>
@@ -175,14 +180,17 @@
 
       <div class="box">
         <div class="box-label">
-          <span>Pattern Effects · Roller / Looper Strip</span>
-          <span id="rollState">OFF</span>
+          <span>Pattern Effects · Roller / Looper Strip (<span id="rollerCcLabel">CC 9</span>)</span>
+          <span class="row" style="gap:6px;">
+            <button id="rollTxBtn" class="mini" onclick="ctrl({action:'toggle_roller_tx_hw'})" title="Also send Roller CC out to DrumBrute hardware">TX→HW</button>
+            <span id="rollState">OFF</span>
+          </span>
         </div>
         <div class="roller-strip">
-          <div id="rz-quarter" class="rzone" onpointerdown="roll(25)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/4<br><small>CC9=25</small></div>
-          <div id="rz-eighth" class="rzone" onpointerdown="roll(50)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/8<br><small>CC9=50</small></div>
-          <div id="rz-sixteenth" class="rzone" onpointerdown="roll(75)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/16<br><small>CC9=75</small></div>
-          <div id="rz-thirty_second" class="rzone" onpointerdown="roll(100)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/32<br><small>CC9=100</small></div>
+          <div id="rz-quarter" class="rzone" onpointerdown="roll(25)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/4<br><small>=25</small></div>
+          <div id="rz-eighth" class="rzone" onpointerdown="roll(50)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/8<br><small>=50</small></div>
+          <div id="rz-sixteenth" class="rzone" onpointerdown="roll(75)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/16<br><small>=75</small></div>
+          <div id="rz-thirty_second" class="rzone" onpointerdown="roll(100)" onpointerup="roll(0)" onpointerleave="rollRelease()" onpointercancel="rollRelease()">1/32<br><small>=100</small></div>
         </div>
         <div class="status" style="margin-top:8px;">Hold a strip zone to stutter live · release for <code>0</code></div>
       </div>
@@ -253,6 +261,36 @@
     <div id="grid" class="grid"></div>
   </div>
 
+  <details id="hwMccPanel" class="card">
+    <summary>
+      <span>⚙ Hardware MCC (43 Arturia SysEx Registers) &amp; Bank/Song Recall</span>
+      <span id="hwMeta" class="status" style="margin:0;">Click to expand · 0/43 synced</span>
+    </summary>
+    <div style="margin-top:10px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div class="row" style="gap:6px;">
+          <button class="mini primary" onclick="syncHardware()">↻ Sync All From DrumBrute</button>
+          <span id="hwFwBadge" class="status" style="margin:0;">FW: --</span>
+        </div>
+        <div class="row" style="gap:6px;">
+          <span class="status" style="margin:0;">HW Recall:</span>
+          <select id="hwBank" class="compact" style="min-width:74px;">
+            <option value="0">Bank A</option>
+            <option value="1">Bank B</option>
+            <option value="2">Bank C</option>
+            <option value="3">Bank D</option>
+          </select>
+          <select id="hwPattern" class="compact" style="min-width:74px;"></select>
+          <button class="mini" onclick="recallHwPattern()">Recall Ptrn</button>
+          <select id="hwSong" class="compact" style="min-width:80px;"></select>
+          <button class="mini" onclick="recallHwSong()">Recall Song</button>
+        </div>
+      </div>
+      <div id="hwTabs" class="row" style="gap:5px;margin-bottom:6px;"></div>
+      <div id="hwGrid" class="hw-grid"></div>
+    </div>
+  </details>
+
   <script>
     const PAD_SLOTS = [
       { voices: [['kick1','Kick 1',36]] },
@@ -274,6 +312,10 @@
     let uiRollDown = false;
     let stepPage = 0;
     let sseOpen = false;
+    let hwData = null;
+    let hwSection = 'Controller';
+    let lastHwSynced = -1;
+    let lastHwFw = null;
 
     function activeSlotVoice(i) {
       const slot = PAD_SLOTS[i].voices;
@@ -333,8 +375,17 @@
           : 'Internal Rust Clock (24 PPQN)';
 
       document.getElementById('rollState').textContent = s.roller_division ? s.roller_division.toUpperCase() : 'OFF';
+      document.getElementById('rollerCcLabel').textContent = `CC ${s.roller_cc ?? 9}`;
+      document.getElementById('rollTxBtn').className = 'mini' + (s.roller_tx_hw ? ' active' : '');
       for (const z of ['quarter','eighth','sixteenth','thirty_second']) {
         document.getElementById(`rz-${z}`).className = 'rzone' + (s.roller_division === z ? ' lit' : '');
+      }
+      if ((s.hardware_synced ?? 0) !== lastHwSynced || (s.hardware_firmware || null) !== lastHwFw) {
+        lastHwSynced = s.hardware_synced ?? 0;
+        lastHwFw = s.hardware_firmware || null;
+        document.getElementById('hwMeta').textContent = `${lastHwFw ? 'FW ' + lastHwFw + ' · ' : ''}${lastHwSynced}/43 synced`;
+        document.getElementById('hwFwBadge').textContent = `FW: ${lastHwFw || '--'}`;
+        if (hwData) loadHardware();
       }
 
       for (const len of [16, 32, 48, 64]) {
@@ -624,8 +675,167 @@
       if (!sseOpen) await refresh();
     }
 
+    function initHwRecallDropdowns() {
+      const pSel = document.getElementById('hwPattern');
+      const sSel = document.getElementById('hwSong');
+      pSel.innerHTML = '';
+      sSel.innerHTML = '';
+      for (let i = 0; i < 16; i++) {
+        const po = document.createElement('option');
+        po.value = String(i);
+        po.textContent = `Ptrn ${i + 1}`;
+        pSel.appendChild(po);
+        const so = document.createElement('option');
+        so.value = String(i);
+        so.textContent = `Song ${i + 1}`;
+        sSel.appendChild(so);
+      }
+    }
+
+    async function loadHardware() {
+      try {
+        const r = await fetch('/api/hardware');
+        if (!r.ok) return;
+        hwData = await r.json();
+        renderHardwarePanel();
+      } catch (_) {}
+    }
+
+    async function syncHardware() {
+      const st = document.getElementById('promptStatus');
+      try {
+        const r = await fetch('/api/hardware/sync', { method: 'POST' });
+        if (r.ok) {
+          st.textContent = 'Reading firmware & 43 SysEx parameters from DrumBrute...';
+          setTimeout(loadHardware, 300);
+        }
+      } catch (e) {
+        st.textContent = `Hardware sync error: ${e}`;
+      }
+    }
+
+    async function writeHwParam(param, value) {
+      const st = document.getElementById('promptStatus');
+      try {
+        const r = await fetch('/api/hardware/param', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ param, value })
+        });
+        const data = await r.json();
+        if (!r.ok) {
+          st.textContent = `SysEx error: ${data.error || r.status}`;
+          return;
+        }
+        if (hwData) {
+          hwData.values = data.values;
+          hwData.synced_count = data.synced_count;
+        }
+        st.textContent = `Sent SysEx: ${data.label}`;
+      } catch (e) {
+        st.textContent = `Network error: ${e}`;
+      }
+    }
+
+    async function recallHwPattern() {
+      const bank = Number(document.getElementById('hwBank').value);
+      const pattern = Number(document.getElementById('hwPattern').value);
+      const st = document.getElementById('promptStatus');
+      try {
+        const r = await fetch('/api/hardware/program', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ bank, pattern })
+        });
+        const data = await r.json();
+        st.textContent = r.ok ? `Sent HW Bank ${String.fromCharCode(65 + bank)} Pattern ${pattern + 1} (CC0+PC)` : `Recall error: ${data.error || r.status}`;
+      } catch (e) {
+        st.textContent = `Network error: ${e}`;
+      }
+    }
+
+    async function recallHwSong() {
+      const song = Number(document.getElementById('hwSong').value);
+      const st = document.getElementById('promptStatus');
+      try {
+        const r = await fetch('/api/hardware/program', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ song })
+        });
+        const data = await r.json();
+        st.textContent = r.ok ? `Sent HW Song ${song + 1} (0xF3)` : `Recall error: ${data.error || r.status}`;
+      } catch (e) {
+        st.textContent = `Network error: ${e}`;
+      }
+    }
+
+    function renderHardwarePanel() {
+      if (!hwData) return;
+      const sections = ['Controller', 'Global', 'Roller', 'Transport', 'Drum Map'];
+      const tabs = document.getElementById('hwTabs');
+      tabs.innerHTML = '';
+      for (const sec of sections) {
+        const btn = document.createElement('button');
+        btn.className = 'mini' + (hwSection === sec ? ' active' : '');
+        btn.textContent = sec;
+        btn.onclick = () => { hwSection = sec; renderHardwarePanel(); };
+        tabs.appendChild(btn);
+      }
+
+      const grid = document.getElementById('hwGrid');
+      grid.innerHTML = '';
+      const values = hwData.values || {};
+      for (const spec of (hwData.specs || [])) {
+        if (spec.section !== hwSection) continue;
+        const item = document.createElement('div');
+        item.className = 'hw-item';
+        const lbl = document.createElement('label');
+        lbl.innerHTML = `<span>${spec.name}</span><code>${spec.hex}</code>`;
+        item.appendChild(lbl);
+
+        const curVal = values[String(spec.param)];
+        if (spec.kind === 'enum') {
+          const sel = document.createElement('select');
+          if (curVal === undefined) {
+            const ph = document.createElement('option');
+            ph.value = '';
+            ph.textContent = '(unsynced)';
+            ph.selected = true;
+            sel.appendChild(ph);
+          }
+          for (const ch of spec.choices) {
+            const opt = document.createElement('option');
+            opt.value = String(ch.value);
+            opt.textContent = ch.label;
+            if (curVal !== undefined && Number(curVal) === ch.value) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.onchange = () => {
+            if (sel.value !== '') writeHwParam(spec.param, Number(sel.value));
+          };
+          item.appendChild(sel);
+        } else {
+          const inp = document.createElement('input');
+          inp.type = 'number';
+          inp.min = String(spec.min ?? 0);
+          inp.max = String(spec.max ?? 127);
+          inp.placeholder = curVal === undefined ? `${spec.min ?? 0}..${spec.max ?? 127}` : '';
+          if (curVal !== undefined) inp.value = String(curVal);
+          inp.onchange = () => {
+            const v = Number(inp.value);
+            if (!Number.isNaN(v)) writeHwParam(spec.param, v);
+          };
+          item.appendChild(inp);
+        }
+        grid.appendChild(item);
+      }
+    }
+
+    initHwRecallDropdowns();
     refresh();
     loadSavedList();
+    loadHardware();
     connectEvents();
   </script>
 </body>

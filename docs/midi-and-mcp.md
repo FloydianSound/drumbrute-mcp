@@ -50,7 +50,11 @@ When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.
 - `POST /api/patterns` — `{ "name": "...", "include_bpm": true }` saves the current pattern + optional BPM.
 - `POST /api/patterns/{name}/load` — `{ "transition": "next_bar", "apply_bpm": false }` queues a saved preset through `TransitionMode`.
 - `DELETE /api/patterns/{name}` — Deletes a saved pattern preset from disk.
-- `POST /api/control` — `{ "action": "play" | "stop" | "toggle_rec" | "set_clock_source" | "set_roller" | "trigger_voice" | "toggle_step" | "cycle_step" | "clear_pattern" | "set_steps" | "sysex_param" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
+- `GET /api/hardware` — Returns firmware version, synced `0x41` SysEx register values, and the complete 43-parameter DrumBrute MCC schema (`Controller`, `Global`, `Roller`, `Transport`, `Drum Map`).
+- `POST /api/hardware/sync` — Queries Universal Device Inquiry (`F0 7E 7F 06 01 F7`) and reads all 43 `0x41` registers from the connected DrumBrute (auto-syncing `DrumMap`, MIDI channel, and Roller CC).
+- `POST /api/hardware/param` — `{ "param": 43, "value": 1 }` validates and writes any of the 43 Arturia `0x41` registers via SysEx.
+- `POST /api/hardware/program` — `{ "bank": 0..3, "pattern": 0..15 }` (`CC 0` + `PC`) or `{ "song": 0..15 }` (`0xF3`) to recall hardware DrumBrute banks, patterns, or songs.
+- `POST /api/control` — `{ "action": "play" | "stop" | "toggle_rec" | "set_clock_source" | "set_roller" | "toggle_roller_tx_hw" | "trigger_voice" | "toggle_step" | "cycle_step" | "clear_pattern" | "set_steps" | "sysex_param" | "revert" | "nudge_ms" | "bpm_delta" | "toggle_mute" | "unmute_all", ... }`.
 - `POST /api/prompt` — `{ "prompt": "...", "transition": "fill_1bar" }` → forwards to `--llm-url` (`--llm-model`) and queues the returned pattern.
 - `POST /mcp` — Streamable HTTP JSON-RPC 2.0 MCP endpoint (same tools as `--mcp-stdio`).
 

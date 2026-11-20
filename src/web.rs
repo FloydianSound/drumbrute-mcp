@@ -32,6 +32,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/patterns", get(api_patterns_list).post(api_patterns_save))
         .route("/api/patterns/{name}", delete(api_patterns_delete))
         .route("/api/patterns/{name}/load", post(api_patterns_load))
+        .route("/api/hardware", get(api_hardware_get))
+        .route("/api/hardware/sync", post(api_hardware_sync))
+        .route("/api/hardware/param", post(api_hardware_param))
+        .route("/api/hardware/program", post(api_hardware_program))
         .route("/api/control", post(api_control))
         .route("/api/prompt", post(api_prompt))
         .with_state(state)
@@ -210,6 +214,84 @@ async fn api_patterns_delete(
     )
 }
 
+async fn api_hardware_get(State(app): State<AppState>) -> Json<Value> {
+    let hw = app.seq.hardware_config();
+    let synced_count = hw.values.len();
+    Json(json!({
+        "firmware": hw.firmware,
+        "values": hw.values,
+        "synced_count": synced_count,
+        "specs": crate::sysex::specs_dto()
+    }))
+}
+
+async fn api_hardware_sync(State(app): State<AppState>) -> Json<Value> {
+    app.seq.sync_hardware_settings();
+    Json(json!({
+        "status": "syncing",
+        "count": crate::sysex::ALL_PARAMS.len()
+    }))
+}
+
+#[derive(Deserialize)]
+struct HardwareParamReq {
+    param: u8,
+    value: u8,
+}
+
+async fn api_hardware_param(
+    State(app): State<AppState>,
+    Json(req): Json<HardwareParamReq>,
+) -> impl IntoResponse {
+    match app.seq.send_arturia_param(req.param, req.value) {
+        Ok(label) => {
+            let hw = app.seq.hardware_config();
+            let synced_count = hw.values.len();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "label": label,
+                    "firmware": hw.firmware,
+                    "values": hw.values,
+                    "synced_count": synced_count
+                })),
+            )
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct HardwareProgramReq {
+    bank: Option<u8>,
+    pattern: Option<u8>,
+    song: Option<u8>,
+}
+
+async fn api_hardware_program(
+    State(app): State<AppState>,
+    Json(req): Json<HardwareProgramReq>,
+) -> impl IntoResponse {
+    if let Some(song) = req.song {
+        if let Err(e) = app.seq.send_hardware_song(song) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+        }
+    } else if let (Some(bank), Some(pattern)) = (req.bank, req.pattern) {
+        if let Err(e) = app.seq.send_hardware_program(bank, pattern) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+        }
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "provide either 'song' (0..=15) or 'bank' (0..=3) + 'pattern' (0..=15)" })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::to_value(app.seq.snapshot()).unwrap()),
+    )
+}
+
 #[derive(Deserialize)]
 struct ControlReq {
     action: String,
@@ -246,6 +328,9 @@ async fn api_control(
             }
         }
         "set_roller" => app.seq.set_roller_cc(req.value.unwrap_or(0)),
+        "toggle_roller_tx_hw" => {
+            app.seq.toggle_roller_tx_hw();
+        }
         "trigger_voice" => {
             if let Some(v) = req.voice {
                 app.seq.trigger_voice(&v, req.velocity.unwrap_or(110));

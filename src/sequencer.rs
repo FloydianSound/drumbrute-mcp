@@ -1,6 +1,9 @@
 use crate::drumbrute::{DrumMap, Pattern, PatternMode, TransitionMode};
 use crate::link::LinkBridge;
 use crate::midi::{MidiClockMsg, MidiClockTracker, MidiInputMsg, MidiSink, MmcCommand};
+use crate::sysex::{
+    ALL_PARAMS, ARTURIA_PAGE, DEVICE_INQUIRY, HardwareConfig, build_read, voice_for_drum_map_param,
+};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -87,12 +90,18 @@ pub struct SequencerSnapshot {
     pub link_peers: u64,
     pub midi_in_port: Option<String>,
     pub recent_midi: Vec<MidiLogEntry>,
+    pub roller_cc: u8,
+    pub roller_tx_hw: bool,
+    pub hardware_firmware: Option<String>,
+    pub hardware_synced: usize,
 }
 
 pub struct SequencerState {
     pub playing: bool,
     pub recording: bool,
     pub roller: Option<RollerDivision>,
+    pub roller_cc: u8,
+    pub roller_tx_hw: bool,
     pub clock_source: ClockSource,
     pub send_clock: bool,
     pub bpm: f64,
@@ -104,6 +113,7 @@ pub struct SequencerState {
     pub queued: Option<QueuedTransition>,
     pub muted: HashSet<String>,
     pub drum_map: DrumMap,
+    pub hardware: HardwareConfig,
     pub pending_nudge_ms: i64,
     active_notes: Vec<(u8, u8)>,
     last_played_step: Option<usize>,
@@ -131,6 +141,8 @@ impl SequencerState {
             playing: false,
             recording: false,
             roller: None,
+            roller_cc: 9,
+            roller_tx_hw: false,
             clock_source,
             send_clock,
             bpm: bpm.clamp(40.0, 240.0),
@@ -142,6 +154,7 @@ impl SequencerState {
             queued: None,
             muted: HashSet::new(),
             drum_map,
+            hardware: HardwareConfig::default(),
             pending_nudge_ms: 0,
             active_notes: Vec::new(),
             last_played_step: None,
@@ -166,6 +179,24 @@ impl SequencerState {
         self.current.clear();
         self.queued = None;
         self.current_step_hits.clear();
+    }
+
+    /// Store a DrumBrute `0x41` register value and auto-sync DrumMap / Roller CC / MIDI channel.
+    pub fn apply_hardware_param_value(&mut self, param: u8, value: u8) {
+        self.hardware.values.insert(param, value);
+        match param {
+            0x06 if value <= 15 => {
+                self.drum_map.channel = value;
+            }
+            0x25 if value <= 127 => {
+                self.roller_cc = value;
+            }
+            _ => {
+                if let Some(voice) = voice_for_drum_map_param(param) {
+                    self.drum_map.notes.insert(voice.to_string(), value & 0x7F);
+                }
+            }
+        }
     }
 
     pub fn push_midi_log(&mut self, dir: &str, summary: impl Into<String>) {
@@ -229,6 +260,10 @@ impl SequencerState {
             link_peers,
             midi_in_port: midi_in_port.map(str::to_string),
             recent_midi: self.recent_midi.iter().cloned().collect(),
+            roller_cc: self.roller_cc,
+            roller_tx_hw: self.roller_tx_hw,
+            hardware_firmware: self.hardware.firmware.clone(),
+            hardware_synced: self.hardware.values.len(),
         }
     }
 
@@ -630,12 +665,93 @@ impl SequencerHandle {
     }
 
     pub fn set_roller_cc(&self, value: u8) {
-        {
+        let send_hw = {
             let mut st = self.state.lock().unwrap();
             st.set_roller_cc(value);
-            st.push_midi_log("UI", format!("Roller CC 9 = {value}"));
+            let cc = st.roller_cc;
+            st.push_midi_log("UI", format!("Roller CC {cc} = {value}"));
+            st.roller_tx_hw.then_some((st.drum_map.channel, cc))
+        };
+        if let Some((ch, cc)) = send_hw {
+            self.sink.send_cc(ch, cc, value);
         }
         self.notify_state();
+    }
+
+    pub fn toggle_roller_tx_hw(&self) -> bool {
+        let on = {
+            let mut st = self.state.lock().unwrap();
+            st.roller_tx_hw = !st.roller_tx_hw;
+            let on = st.roller_tx_hw;
+            st.push_midi_log(
+                "UI",
+                if on {
+                    "Roller TX -> HW ON"
+                } else {
+                    "Roller TX -> HW OFF"
+                },
+            );
+            on
+        };
+        self.notify_state();
+        on
+    }
+
+    pub fn hardware_config(&self) -> HardwareConfig {
+        self.state.lock().unwrap().hardware.clone()
+    }
+
+    /// Query DrumBrute firmware version and all 43 `0x41` SysEx parameters in a paced background sweep.
+    pub fn sync_hardware_settings(&self) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.push_midi_log("SYS", format!("Syncing {} DrumBrute SysEx params", ALL_PARAMS.len()));
+        }
+        self.notify_state();
+        let sink = self.sink.clone();
+        std::thread::spawn(move || {
+            sink.send_sysex(&DEVICE_INQUIRY);
+            std::thread::sleep(Duration::from_millis(5));
+            for spec in ALL_PARAMS {
+                let pkt = build_read(spec.param);
+                sink.send_sysex(&pkt);
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+    }
+
+    /// Recall a hardware DrumBrute Bank (0..=3 = A..D) and Pattern (0..=15 = 1..16) via CC 0 + PC.
+    pub fn send_hardware_program(&self, bank: u8, pattern: u8) -> Result<(), String> {
+        if bank > 3 {
+            return Err(format!("bank must be 0..=3 (A..D), got {bank}"));
+        }
+        if pattern > 15 {
+            return Err(format!("pattern must be 0..=15 (1..16), got {pattern}"));
+        }
+        let ch = self.state.lock().unwrap().drum_map.channel;
+        self.sink.send_cc(ch, 0, bank);
+        self.sink.send_program_change(ch, pattern);
+        let bank_char = (b'A' + bank) as char;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.push_midi_log("OUT", format!("HW Recall Bank {bank_char} Pattern {}", pattern + 1));
+        }
+        self.notify_state();
+        Ok(())
+    }
+
+    /// Select a hardware DrumBrute Song (0..=15 = Song 1..16) via Song Select (0xF3).
+    pub fn send_hardware_song(&self, song: u8) -> Result<(), String> {
+        if song > 15 {
+            return Err(format!("song must be 0..=15 (1..16), got {song}"));
+        }
+        self.sink.send_song_select(song);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.push_midi_log("OUT", format!("HW Song Select {}", song + 1));
+        }
+        self.notify_state();
+        Ok(())
     }
 
     pub fn trigger_voice(&self, voice: &str, velocity: u8) {
@@ -708,10 +824,11 @@ impl SequencerHandle {
         self.sink.send_sysex(&pkt);
         {
             let mut st = self.state.lock().unwrap();
+            st.apply_hardware_param_value(param, value);
             st.push_midi_log("OUT", format!("SysEx 0x41{param:02x}={value} ({label})"));
         }
         self.notify_state();
-        Ok(label.to_string())
+        Ok(label)
     }
 
     pub fn set_bpm(&self, bpm: f64) -> f64 {
@@ -1074,9 +1191,9 @@ pub fn apply_midi_input_msg_with_notify(
             controller,
             value,
         } => {
-            if channel == st.drum_map.channel && controller == 9 {
+            if channel == st.drum_map.channel && controller == st.roller_cc {
                 st.set_roller_cc(value);
-                st.push_midi_log("IN", format!("Roller CC 9 = {value}"));
+                st.push_midi_log("IN", format!("Roller CC {controller} = {value}"));
             } else if !follow_clock && channel == 0 && value >= 64 {
                 match controller {
                     54 => {
@@ -1092,6 +1209,20 @@ pub fn apply_midi_input_msg_with_notify(
             } else {
                 st.push_midi_log("IN", format!("Ch{} CC {controller} = {value}", channel + 1));
             }
+            (None, true)
+        }
+        MidiInputMsg::ArturiaParamReply { page, param, value } => {
+            if page == ARTURIA_PAGE {
+                st.apply_hardware_param_value(param, value);
+                (None, true)
+            } else {
+                (None, false)
+            }
+        }
+        MidiInputMsg::FirmwareVersion([a, b, c, d]) => {
+            let ver = format!("{a}.{b}.{c}.{d}");
+            st.hardware.firmware = Some(ver.clone());
+            st.push_midi_log("IN", format!("DrumBrute FW {ver}"));
             (None, true)
         }
         MidiInputMsg::NoteOn {
@@ -1564,5 +1695,83 @@ mod tests {
 
         assert!(seq.send_arturia_param(0x99, 1).is_err());
         assert!(sink.take_events().is_empty());
+    }
+
+    #[test]
+    fn arturia_readback_auto_syncs_drum_map_roller_cc_and_firmware() {
+        let sink = DryRunMidiSink::new(false);
+        let mut st = SequencerState::new(128.0, DrumMap::default());
+        let mut tracker = MidiClockTracker::default();
+
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::FirmwareVersion([1, 2, 1, 0]),
+        );
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::ArturiaParamReply {
+                page: 0x41,
+                param: 0x25,
+                value: 14,
+            },
+        );
+        apply_midi_input_msg(
+            &mut st,
+            &sink,
+            &mut tracker,
+            false,
+            MidiInputMsg::ArturiaParamReply {
+                page: 0x41,
+                param: 0x30,
+                value: 51,
+            },
+        );
+
+        assert_eq!(st.hardware.firmware.as_deref(), Some("1.2.1.0"));
+        assert_eq!(st.roller_cc, 14);
+        assert_eq!(st.drum_map.note_for("kick1"), Some(51));
+        assert_eq!(st.hardware.values.get(&0x30), Some(&51));
+    }
+
+    #[test]
+    fn hardware_program_song_and_roller_tx_emit_expected_midi() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink.clone(), false);
+
+        seq.send_hardware_program(2, 7).unwrap();
+        seq.send_hardware_song(3).unwrap();
+        assert!(seq.send_hardware_program(4, 0).is_err());
+        assert!(seq.send_hardware_song(16).is_err());
+
+        assert!(seq.toggle_roller_tx_hw());
+        seq.set_roller_cc(75);
+
+        let events = sink.take_events();
+        assert_eq!(
+            events,
+            vec![
+                MidiEvent::ControlChange {
+                    channel: 9,
+                    controller: 0,
+                    value: 2
+                },
+                MidiEvent::ProgramChange {
+                    channel: 9,
+                    program: 7
+                },
+                MidiEvent::SongSelect { song: 3 },
+                MidiEvent::ControlChange {
+                    channel: 9,
+                    controller: 9,
+                    value: 75
+                },
+            ]
+        );
     }
 }
