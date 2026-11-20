@@ -1289,6 +1289,16 @@ impl SequencerHandle {
         clamped
     }
 
+    pub fn clear_voice_swing(&self, voice: &str) {
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.current.voice_swing.remove(voice).is_some() {
+                st.push_midi_log("UI", format!("Swing {voice} -> Global"));
+            }
+        }
+        self.notify_state();
+    }
+
     pub fn set_randomness(&self, randomness: u8, voice: Option<&str>) -> u8 {
         let clamped = randomness.min(100);
         {
@@ -1303,6 +1313,16 @@ impl SequencerHandle {
         }
         self.notify_state();
         clamped
+    }
+
+    pub fn clear_voice_randomness(&self, voice: &str) {
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.current.voice_randomness.remove(voice).is_some() {
+                st.push_midi_log("UI", format!("Random {voice} -> Global"));
+            }
+        }
+        self.notify_state();
     }
 
     pub fn set_time_division(&self, div: TimeDivision) {

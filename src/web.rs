@@ -4,7 +4,7 @@ use crate::drumbrute::{
 use crate::mcp::{JsonRpcRequest, handle_rpc};
 use crate::sequencer::{ClockSource, SequencerHandle};
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{delete, get, post};
@@ -28,6 +28,8 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_html))
+        .route("/ui/style.css", get(ui_css))
+        .route("/ui/app.js", get(ui_js))
         .route("/mcp", post(mcp_http))
         .route("/api/state", get(api_state))
         .route("/api/events", get(api_events))
@@ -47,7 +49,21 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 async fn index_html() -> Html<&'static str> {
-    Html(include_str!("ui.html"))
+    Html(include_str!("ui/index.html"))
+}
+
+async fn ui_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("ui/style.css"),
+    )
+}
+
+async fn ui_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        include_str!("ui/app.js"),
+    )
 }
 
 async fn mcp_http(
@@ -398,6 +414,8 @@ struct ControlReq {
     action: String,
     delta_ms: Option<i64>,
     delta: Option<f64>,
+    bpm: Option<f64>,
+    clear: Option<bool>,
     voice: Option<String>,
     clock_source: Option<ClockSource>,
     time_division: Option<TimeDivision>,
@@ -441,12 +459,24 @@ async fn api_control(
             }
         }
         "set_swing" => {
-            let val = req.swing.or(req.value).unwrap_or(50);
-            app.seq.set_swing(val, req.voice.as_deref());
+            if req.clear == Some(true)
+                && let Some(v) = req.voice.as_deref()
+            {
+                app.seq.clear_voice_swing(v);
+            } else {
+                let val = req.swing.or(req.value).unwrap_or(50);
+                app.seq.set_swing(val, req.voice.as_deref());
+            }
         }
         "set_randomness" => {
-            let val = req.randomness.or(req.value).unwrap_or(0);
-            app.seq.set_randomness(val, req.voice.as_deref());
+            if req.clear == Some(true)
+                && let Some(v) = req.voice.as_deref()
+            {
+                app.seq.clear_voice_randomness(v);
+            } else {
+                let val = req.randomness.or(req.value).unwrap_or(0);
+                app.seq.set_randomness(val, req.voice.as_deref());
+            }
         }
         "set_time_division" => {
             let Some(div) = req.time_division else {
@@ -564,6 +594,15 @@ async fn api_control(
             app.seq.notify_state();
         }
         "nudge_ms" => app.seq.nudge_ms(req.delta_ms.unwrap_or(0)),
+        "set_bpm" => {
+            let Some(bpm) = req.bpm else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "missing 'bpm'" })),
+                );
+            };
+            app.seq.set_bpm(bpm);
+        }
         "bpm_delta" => {
             let cur = app.seq.snapshot().bpm;
             app.seq.set_bpm(cur + req.delta.unwrap_or(0.0));
@@ -756,4 +795,86 @@ fn extract_json_object(s: &str) -> &str {
         return &s[start..=end];
     }
     s.trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drumbrute::DrumMap;
+    use crate::midi::DryRunMidiSink;
+
+    #[tokio::test]
+    async fn serves_split_ui_assets_and_api_state() {
+        let uniq = format!(
+            "drumbrute_web_test_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(uniq);
+        let _ = std::fs::remove_file(&path);
+
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink, false);
+        let patterns = Arc::new(Mutex::new(PatternStore::load(path.clone()).unwrap()));
+        let state = AppState {
+            seq,
+            patterns,
+            llm_url: "http://127.0.0.1:11434/v1/chat/completions".into(),
+            llm_model: "gemma4:e4b".into(),
+            http_client: reqwest::Client::new(),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(state)).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://{addr}");
+
+        let html_resp = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(html_resp.status(), StatusCode::OK);
+        let html = html_resp.text().await.unwrap();
+        assert!(html.contains(r#"id="chassisView""#));
+        assert!(html.contains(r#"id="compactView""#));
+        assert!(html.contains("PATCH SHEET"));
+        assert!(html.contains("<svg"));
+
+        let css_resp = client.get(format!("{base}/ui/style.css")).send().await.unwrap();
+        assert_eq!(css_resp.status(), StatusCode::OK);
+        let css_ct = css_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(css_ct.contains("text/css"), "ct={css_ct}");
+        let css = css_resp.text().await.unwrap();
+        assert!(css.contains(".wood-cheek-l"));
+
+        let js_resp = client.get(format!("{base}/ui/app.js")).send().await.unwrap();
+        assert_eq!(js_resp.status(), StatusCode::OK);
+        let js_ct = js_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(js_ct.contains("application/javascript"), "ct={js_ct}");
+        let js = js_resp.text().await.unwrap();
+        assert!(js.contains("setPointerCapture"));
+
+        let state_resp = client.get(format!("{base}/api/state")).send().await.unwrap();
+        assert_eq!(state_resp.status(), StatusCode::OK);
+        let state_json: Value = state_resp.json().await.unwrap();
+        assert_eq!(state_json["bpm"], 128.0);
+        assert_eq!(state_json["pattern_steps"], 16);
+
+        server.abort();
+        let _ = std::fs::remove_file(&path);
+    }
 }

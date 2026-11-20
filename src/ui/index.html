@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Arturia DrumBrute · Live Controller</title>
+  <link rel="stylesheet" href="/ui/style.css" />
+  <script defer src="/ui/app.js"></script>
+</head>
+<body>
+  <header class="topbar card">
+    <div class="topbar-row">
+      <div class="title-wrap">
+        <h1>Arturia DrumBrute · Live Controller</h1>
+        <span class="badge-ps" title="Voice & Filter pots cannot be controlled over MIDI — saved/recalled per JSON preset">ANALOG · PATCH SHEET</span>
+        <button id="snapSavedBtn" class="mini" onclick="snapPatchToSaved()" hidden>↺ Snap to Saved</button>
+      </div>
+      <div class="hdr-pills">
+        <span id="songPill" class="pill pill-song" hidden onclick="ctrl({action:'stop_song'})" title="Click to stop active Song Chain">SONG</span>
+        <span id="sseBadge" class="pill pill-warn">CONNECTING</span>
+        <span id="meta" class="pill">-- BPM · Bar 1.1</span>
+        <button id="viewToggleBtn" class="mini primary" onclick="toggleViewMode()">📱 Compact Gig Deck</button>
+      </div>
+    </div>
+
+    <div class="topbar-row topbar-sub">
+      <div class="row">
+        <span class="lbl">Clock:</span>
+        <button id="clk-internal" class="mini" onclick="ctrl({action:'set_clock_source', clock_source:'internal'})">INT</button>
+        <button id="clk-link" class="mini" onclick="ctrl({action:'set_clock_source', clock_source:'link'})">LINK (Sync=USB)</button>
+        <button id="clk-drumbrute" class="mini" onclick="ctrl({action:'set_clock_source', clock_source:'drumbrute'})">DB→LINK (Sync=INT)</button>
+        <span id="syncHint" class="status-inline">--</span>
+      </div>
+      <div class="row">
+        <span class="lbl">HW SysEx:</span>
+        <button class="mini" onclick="ctrl({action:'sysex_param', param:0x2B, value:1})">Roller ON</button>
+        <button class="mini" onclick="ctrl({action:'sysex_param', param:0x2B, value:0})">Roller OFF</button>
+        <button class="mini" onclick="ctrl({action:'sysex_param', param:0x17, value:0})">Seq Out OFF</button>
+        <button class="mini" onclick="ctrl({action:'sysex_param', param:0x17, value:1})">Seq USB+MIDI</button>
+        <button class="mini" onclick="ctrl({action:'sysex_param', param:0x60, value:3})">Transports BOTH</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Full Overhead Hardware Chassis View -->
+  <section id="chassisView" class="chassis-wrap">
+    <div class="chassis-shell">
+      <div class="wood-cheek wood-cheek-l" aria-hidden="true"></div>
+      <div class="faceplate">
+        <svg class="grain-svg" width="100%" height="100%" aria-hidden="true">
+          <defs>
+            <filter id="brushedMetal">
+              <feTurbulence type="fractalNoise" baseFrequency="0.9 0.04" numOctaves="2" seed="7" result="noise" />
+              <feColorMatrix type="matrix" values="0 0 0 0 0.7  0 0 0 0 0.75  0 0 0 0 0.8  0 0 0 0.05 0" />
+            </filter>
+          </defs>
+          <rect width="100%" height="100%" filter="url(#brushedMetal)" />
+        </svg>
+
+        <div class="io-strip">
+          <span>🎧 1/4"</span><span>3.5mm</span><span>Level</span><span>Mix Output</span>
+          <span>Metro/Zap</span><span>Hat/Marac</span><span>Clap/Rim</span><span>Snare/Cym</span>
+          <span>Kick2/TomLo</span><span>Kick1/TomHi</span><span>Clock Out</span><span>Clock In</span>
+          <span>MIDI Out</span><span>MIDI In</span><span>USB</span><span>DC In</span><span>Power</span>
+        </div>
+
+        <div class="fp-top">
+          <!-- Upper-Left: Brand, 7-Segment, Transport, Rate & Modes -->
+          <div class="fp-transport">
+            <div class="brand-row">
+              <div>
+                <div class="db-logo">DRUMBRUTE</div>
+                <div class="db-sub">ANALOG DRUM SYNTHESIZER</div>
+              </div>
+              <span id="portInfo" class="port-chip">USB MIDI</span>
+            </div>
+
+            <div class="disp-bar">
+              <div class="seg7-box">
+                <div class="micro-lbl">Tempo / Value</div>
+                <svg id="seg7Svg" class="seg7-svg" viewBox="0 0 132 40" role="img" aria-label="7-segment BPM display"></svg>
+              </div>
+              <button id="chRecBtn" class="hw-trans rec-btn" onclick="ctrl({action:'toggle_rec'})" title="Arm live pad recording">●</button>
+              <button id="chStopBtn" class="hw-trans stop-btn" onclick="ctrl({action:'stop'})" title="Stop &amp; rewind">■</button>
+              <button id="chPlayBtn" class="hw-trans play-btn" onclick="playOrPause()" title="Play / Pause in place">▶/⏸</button>
+              <div class="sync-col">
+                <div class="sync-leds">
+                  <span><i id="led-int" class="led-dot"></i>INT</span>
+                  <span><i id="led-usb" class="led-dot"></i>USB</span>
+                  <span><i id="led-midi" class="led-dot"></i>MIDI</span>
+                  <span><i id="led-clk" class="led-dot"></i>CLK</span>
+                </div>
+                <button id="chSyncBtn" class="hw-rect" onclick="cycleClockSource()">Sync</button>
+              </div>
+            </div>
+
+            <div class="rate-modes-row">
+              <div class="rate-col">
+                <div id="rateKnobMount" class="knob-host"></div>
+                <button id="chTapBtn" class="hw-rect wide" onclick="ctrl({action:'tap_tempo'})">Tap Tempo</button>
+              </div>
+              <div class="modes-col">
+                <div class="modes-grid">
+                  <button id="mode-song" class="hw-mode" onclick="setPanelMode('song')">Song</button>
+                  <button id="mode-bank" class="hw-mode" onclick="setPanelMode('bank')">Bank</button>
+                  <button id="mode-ptrn" class="hw-mode" onclick="setPanelMode('ptrn')">Ptrn</button>
+                  <button id="mode-step" class="hw-mode active" onclick="setPanelMode('step')">Step</button>
+                  <button id="mode-accnt" class="hw-mode accnt" onclick="ctrl({action:'toggle_accent_paint'})">Accnt</button>
+                </div>
+                <div class="modes-rule"><span>MODES</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Upper-Center: Pattern Management -->
+          <div class="fp-pat-mgmt">
+            <div class="mgmt-row">
+              <button id="chCopyBtn" class="hw-rect" onclick="copyActiveBar()">Copy</button>
+              <button id="chEraseBtn" class="hw-rect" onclick="handleEraseButton()" title="Erase focused voice (Shift+Erase clears pattern)">Erase</button>
+            </div>
+            <div class="len-leds">
+              <button id="len-16" class="len-led-btn" onclick="ctrl({action:'set_steps', steps:16})"><i class="led-dot"></i>16</button>
+              <button id="len-32" class="len-led-btn" onclick="ctrl({action:'set_steps', steps:32})"><i class="led-dot"></i>32</button>
+              <button id="len-48" class="len-led-btn" onclick="ctrl({action:'set_steps', steps:48})"><i class="led-dot"></i>48</button>
+              <button id="len-64" class="len-led-btn" onclick="ctrl({action:'set_steps', steps:64})"><i class="led-dot"></i>64</button>
+            </div>
+            <div class="mgmt-row">
+              <button id="chPrevPageBtn" class="hw-rect" onclick="stepPageDelta(-1)">&lt;&lt;</button>
+              <button id="chNextPageBtn" class="hw-rect" onclick="stepPageDelta(1)">&gt;&gt;</button>
+              <button id="chAutoFollowBtn" class="hw-rect mini-hw" onclick="toggleAutoFollow()" title="Auto-follow active bar page">Auto</button>
+            </div>
+            <div class="mgmt-row">
+              <button id="chLastStepBtn" class="hw-rect" onclick="toggleLastStepMode()">Last Step</button>
+              <button id="chSaveBtn" class="hw-rect" onclick="focusSavePattern()">Save</button>
+            </div>
+          </div>
+
+          <!-- Upper-Right: Output Filter (Patch Sheet) + Master Volume + Pattern Effects -->
+          <div class="fp-right">
+            <div class="filter-box">
+              <div class="section-hdr">
+                <span>OUTPUT FILTER</span>
+                <span class="ps-tag">PATCH SHEET</span>
+              </div>
+              <div class="filter-row">
+                <div class="filter-ctl">
+                  <div id="filterCutoffMount" class="knob-host"></div>
+                  <button id="chHpfBtn" class="hw-led-btn" onclick="togglePatchSwitch('filter.hpf')"><i class="led-dot"></i>HPF</button>
+                </div>
+                <div class="filter-ctl">
+                  <div id="filterResMount" class="knob-host"></div>
+                  <button id="chBypassBtn" class="hw-led-btn" onclick="togglePatchSwitch('filter.bypass')"><i class="led-dot"></i>Bypass</button>
+                </div>
+                <div class="filter-ctl master-ctl">
+                  <div id="masterVolMount" class="knob-host"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="fx-box">
+              <div class="section-hdr">
+                <span>PATTERN EFFECTS</span>
+                <span class="row" style="gap:4px;">
+                  <button id="rollTxBtn" class="mini" onclick="ctrl({action:'toggle_roller_tx_hw'})" title="Also send Roller CC to DrumBrute">TX→HW</button>
+                  <span id="rollerCcLabel" class="cc-tag">CC 9</span>
+                  <span id="rollState" class="cc-tag">OFF</span>
+                </span>
+              </div>
+              <div class="fx-row">
+                <div class="fx-knob-pair">
+                  <div id="swingKnobMount" class="knob-host"></div>
+                  <button id="chSwingTrackBtn" class="hw-led-btn" onclick="toggleCurrentTrackMode('swing')"><i class="led-dot"></i>Current Track</button>
+                </div>
+                <div class="fx-knob-pair">
+                  <div id="randKnobMount" class="knob-host"></div>
+                  <button id="chRandTrackBtn" class="hw-led-btn" onclick="toggleCurrentTrackMode('rand')"><i class="led-dot"></i>Current Track</button>
+                </div>
+                <div class="strips-col">
+                  <div id="chassisRoller" class="touch-strip" data-strip="roller">
+                    <div class="strip-zone" data-val="25" data-div="quarter">1/4</div>
+                    <div class="strip-zone" data-val="50" data-div="eighth">1/8</div>
+                    <div class="strip-zone" data-val="75" data-div="sixteenth">1/16</div>
+                    <div class="strip-zone" data-val="100" data-div="thirty_second">1/32</div>
+                  </div>
+                  <div id="chassisRepeat" class="repeat-strip" data-strip="repeat">
+                    <div class="rep-zone" data-len="1">1</div>
+                    <div class="rep-zone" data-len="2">2</div>
+                    <div class="rep-zone" data-len="3">3</div>
+                    <div class="rep-zone" data-len="4">4</div>
+                  </div>
+                  <div class="repeat-caption">Step Repeat</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Middle Full-Width 16-Step Sequencer -->
+        <div class="fp-seq-row">
+          <div class="seq-status-bar">
+            <span id="seqModeLabel">STEP · Voice: kick1 · Page 1–16</span>
+            <span id="focusLenReadout">Len: 16 · Div: 1/16 · Swing: 50% · Rand: 0%</span>
+          </div>
+          <div id="chassisSteps" class="ch-steps"></div>
+        </div>
+
+        <!-- Lower Half: Utility Column + 1x12 Analog Voice Columns & Pads -->
+        <div class="fp-lower">
+          <div class="fp-util-col">
+            <div class="metro-box">
+              <div class="micro-lbl">METRONOME</div>
+              <div class="ps-mini">PATCH SHEET</div>
+              <div id="metroVolMount" class="knob-host"></div>
+              <button id="chMetroBtn" class="hw-rect" onclick="togglePatchSwitch('metro.on')">On</button>
+            </div>
+            <div class="util-btn-grp">
+              <button id="chMuteBtn" class="hw-rect util-btn" onclick="handleMuteButton()">Mute</button>
+              <div class="shift-sub">Shift: Clear</div>
+              <button id="chSoloBtn" class="hw-rect util-btn" onclick="handleSoloButton()">Solo</button>
+              <div class="shift-sub">Shift: Clear</div>
+            </div>
+            <button id="chShiftBtn" class="shift-round" onclick="toggleShiftMode()">Shift</button>
+          </div>
+
+          <div class="fp-voices-area">
+            <div class="voices-top-overlay">
+              <span class="ps-tag">ANALOG VOICE CIRCUITS · PATCH SHEET (VISUAL RECALL)</span>
+              <div class="arturia-brand">
+                <div class="arturia-mark">ARTURIA</div>
+                <div class="arturia-tag">YOUR EXPERIENCE · YOUR SOUND</div>
+              </div>
+            </div>
+            <div id="voiceColumns" class="voice-cols"></div>
+          </div>
+        </div>
+      </div>
+      <div class="wood-cheek wood-cheek-r" aria-hidden="true"></div>
+    </div>
+  </section>
+
+  <!-- Compact Mobile / Live Gig Deck -->
+  <section id="compactView" class="card compact-deck" hidden>
+    <div class="compact-tabs">
+      <button id="ctab-transport" class="ctab active" onclick="setCompactTab('transport')">Transport &amp; Strip</button>
+      <button id="ctab-pads" class="ctab" onclick="setCompactTab('pads')">Pads &amp; Steps</button>
+      <button id="ctab-groove" class="ctab" onclick="setCompactTab('groove')">Groove &amp; Song</button>
+      <button id="ctab-patch" class="ctab" onclick="setCompactTab('patch')">Patch Sheet</button>
+    </div>
+
+    <div id="cpanel-transport" class="cpanel">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <div id="compactLedBpm" class="led-display">128.0</div>
+        <div class="row">
+          <button id="cRecBtn" class="big-btn" onclick="ctrl({action:'toggle_rec'})">● Rec</button>
+          <button class="big-btn" onclick="ctrl({action:'stop'})">■ Stop</button>
+          <button id="cPauseBtn" class="big-btn" onclick="ctrl({action:'pause'})">⏸ Pause</button>
+          <button id="cPlayBtn" class="big-btn" onclick="ctrl({action:'play'})">▶ Play</button>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <button class="big-btn" onclick="ctrl({action:'bpm_delta', delta:-1})">-1 BPM</button>
+        <button class="big-btn" onclick="ctrl({action:'bpm_delta', delta:1})">+1 BPM</button>
+        <button class="big-btn" onclick="ctrl({action:'tap_tempo'})">Tap</button>
+        <button class="big-btn" onclick="ctrl({action:'nudge_ms', delta_ms:-10})">-10ms</button>
+        <button class="big-btn" onclick="ctrl({action:'nudge_ms', delta_ms:10})">+10ms</button>
+        <button class="big-btn" onclick="ctrl({action:'revert'})">↩ Revert</button>
+        <button class="big-btn" onclick="ctrl({action:'clear_mute_solo'})">Clear M/S</button>
+        <button class="big-btn danger" onclick="ctrl({action:'clear_pattern'})">✕ Clear</button>
+      </div>
+      <div class="box-label">
+        <span>Roller / Looper Strip (<span id="cRollerCc">CC 9</span>)</span>
+        <span class="row" style="gap:6px;">
+          <button id="cRollTxBtn" class="mini" onclick="ctrl({action:'toggle_roller_tx_hw'})">TX→HW</button>
+          <span id="cRollState">OFF</span>
+        </span>
+      </div>
+      <div id="compactRoller" class="touch-strip big-strip" data-strip="roller">
+        <div class="strip-zone" data-val="25" data-div="quarter">1/4</div>
+        <div class="strip-zone" data-val="50" data-div="eighth">1/8</div>
+        <div class="strip-zone" data-val="75" data-div="sixteenth">1/16</div>
+        <div class="strip-zone" data-val="100" data-div="thirty_second">1/32</div>
+      </div>
+      <div class="box-label" style="margin-top:10px;"><span>Step Repeat (Hold 1–4)</span></div>
+      <div id="compactRepeat" class="repeat-strip big-repeat" data-strip="repeat">
+        <div class="rep-zone" data-len="1">1 Step</div>
+        <div class="rep-zone" data-len="2">2 Steps</div>
+        <div class="rep-zone" data-len="3">3 Steps</div>
+        <div class="rep-zone" data-len="4">4 Steps</div>
+      </div>
+    </div>
+
+    <div id="cpanel-pads" class="cpanel" hidden>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <span class="lbl">Voice: <strong id="cFocusLabel" style="color:var(--ok);">kick1</strong></span>
+        <div class="row" style="gap:4px;">
+          <button id="cpg-0" class="mini" onclick="setStepPage(0)">1–16</button>
+          <button id="cpg-1" class="mini" onclick="setStepPage(1)">17–32</button>
+          <button id="cpg-2" class="mini" onclick="setStepPage(2)">33–48</button>
+          <button id="cpg-3" class="mini" onclick="setStepPage(3)">49–64</button>
+          <button id="cAutoBtn" class="mini" onclick="toggleAutoFollow()">Auto</button>
+          <button id="cAccentBtn" class="mini" onclick="ctrl({action:'toggle_accent_paint'})">Accnt</button>
+        </div>
+      </div>
+      <div id="compactSteps" class="compact-steps"></div>
+      <div id="compactPads" class="compact-pads"></div>
+    </div>
+
+    <div id="cpanel-groove" class="cpanel" hidden>
+      <div class="groove-grid">
+        <div class="hw-item">
+          <label><span>Swing (<span id="cSwingVal">50%</span>)</span><button id="cSwingTrackBtn" class="mini" onclick="toggleCurrentTrackMode('swing')">Track</button></label>
+          <input id="cSwingSlider" type="range" min="50" max="75" value="50" oninput="onCompactSwingInput(this.value)" onchange="commitCompactSwing(this.value)" />
+        </div>
+        <div class="hw-item">
+          <label><span>Randomness (<span id="cRandVal">0%</span>)</span><button id="cRandTrackBtn" class="mini" onclick="toggleCurrentTrackMode('rand')">Track</button></label>
+          <input id="cRandSlider" type="range" min="0" max="100" value="0" oninput="onCompactRandInput(this.value)" onchange="commitCompactRand(this.value)" />
+        </div>
+        <div class="hw-item">
+          <label><span>Time Division</span></label>
+          <select id="cTimeDivSel" onchange="ctrl({action:'set_time_division', time_division:this.value})">
+            <option value="eighth">1/8</option>
+            <option value="eighth_triplet">1/8T</option>
+            <option value="sixteenth">1/16</option>
+            <option value="sixteenth_triplet">1/16T</option>
+            <option value="thirty_second">1/32</option>
+          </select>
+        </div>
+        <div class="hw-item">
+          <label><span>Polyrhythm &amp; Last Step</span><button id="cPolyBtn" class="mini" onclick="ctrl({action:'toggle_polyrhythm'})">Poly</button></label>
+          <input id="cVoiceLastStep" type="number" min="0" max="64" placeholder="16" onchange="ctrl({action:'set_voice_last_step', voice:focusVoice, last_step:Number(this.value || 0)})" />
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <button class="big-btn" onclick="ctrl({action:'clear_voice', voice:focusVoice})">Erase Voice</button>
+        <button class="big-btn" onclick="copyActiveBar()">Copy Bar</button>
+        <button class="big-btn" onclick="ctrl({action:'set_steps', steps:16})">16 st</button>
+        <button class="big-btn" onclick="ctrl({action:'set_steps', steps:32})">32 st</button>
+        <button class="big-btn" onclick="ctrl({action:'set_steps', steps:48})">48 st</button>
+        <button class="big-btn" onclick="ctrl({action:'set_steps', steps:64})">64 st</button>
+      </div>
+    </div>
+
+    <div id="cpanel-patch" class="cpanel" hidden>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <span class="badge-ps">ANALOG · PATCH SHEET (VISUAL RECALL)</span>
+        <button id="cSnapSavedBtn" class="mini" onclick="snapPatchToSaved()">↺ Snap to Saved</button>
+      </div>
+      <div id="compactPatchList" class="patch-list"></div>
+    </div>
+  </section>
+
+  <!-- Shared Lower Dock: MIDI Log + AI Prompt -->
+  <div class="two-col">
+    <div class="card">
+      <div class="box-label">
+        <span>Live MIDI &amp; State Feed</span>
+        <span id="midiMeta">--</span>
+      </div>
+      <div id="midiLog" class="midilog"></div>
+    </div>
+
+    <div class="card">
+      <textarea id="prompt" rows="2" placeholder="Prompt next beat... e.g. 'driving 132bpm warehouse techno with rolling hats'"></textarea>
+      <div class="row" style="margin-top:8px;">
+        <select id="transition" style="flex:1;">
+          <option value="fill_1bar" selected>1-Bar Fill → Switch</option>
+          <option value="morph_4bars">4-Bar Progressive Morph</option>
+          <option value="next_bar">Clean Next Bar</option>
+          <option value="immediate">Immediate</option>
+        </select>
+        <button class="primary" onclick="sendPrompt()">Generate &amp; Queue</button>
+      </div>
+      <div id="promptStatus" class="status">Ready.</div>
+    </div>
+  </div>
+
+  <!-- Pattern Library (Bank A-D x 16) + Song Chain Builder -->
+  <div class="two-col">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div class="status" style="margin:0;">Active: <strong id="patName">-</strong> <span id="queuedInfo"></span></div>
+      </div>
+      <div class="row" style="gap:6px;margin-bottom:8px;">
+        <input id="saveName" type="text" placeholder="Save pattern name..." style="flex:1;min-width:130px;" />
+        <select id="saveBank" class="compact" style="min-width:74px;" title="Optional Bank slot">
+          <option value="">Bank -</option>
+          <option value="0">Bank A</option>
+          <option value="1">Bank B</option>
+          <option value="2">Bank C</option>
+          <option value="3">Bank D</option>
+        </select>
+        <select id="saveSlot" class="compact" style="min-width:70px;" title="Optional Slot 1-16">
+          <option value="">Slot -</option>
+        </select>
+        <button class="mini primary" onclick="saveCurrentPattern()">Save</button>
+      </div>
+      <div class="row" style="gap:6px;margin-bottom:8px;">
+        <select id="savedList" class="compact" style="flex:1;"><option value="">(no saved patterns)</option></select>
+        <label class="status-inline" title="Apply saved BPM"><input type="checkbox" id="applySavedBpm" />BPM</label>
+        <label class="status-inline" title="Send Bank/Slot CC0+PC to hardware"><input type="checkbox" id="syncHwLoad" />Sync HW</label>
+        <button class="mini active" onclick="loadSelectedPattern()">Load</button>
+        <button class="mini danger" onclick="deleteSelectedPattern()">Delete</button>
+      </div>
+      <div id="grid" class="grid"></div>
+    </div>
+
+    <div class="card">
+      <div class="box-label">
+        <span>Song Chain Builder</span>
+        <span id="activeSongStatus">Idle</span>
+      </div>
+      <div class="row" style="gap:6px;margin-bottom:8px;">
+        <select id="songStepPat" class="compact" style="flex:1;"></select>
+        <input id="songStepBars" type="number" min="1" max="64" value="4" style="width:62px;" title="Bars" />
+        <button class="mini" onclick="addSongDraftStep()">+ Add Step</button>
+      </div>
+      <div id="songDraftList" class="song-draft"></div>
+      <div class="row" style="gap:6px;margin:8px 0;">
+        <input id="songName" type="text" placeholder="Song name..." style="flex:1;min-width:120px;" />
+        <label class="status-inline"><input type="checkbox" id="songLoop" checked />Loop</label>
+        <button class="mini primary" onclick="saveSongChain()">Save Song</button>
+        <button class="mini" onclick="clearSongDraft()">Clear</button>
+      </div>
+      <div class="row" style="gap:6px;">
+        <select id="savedSongsList" class="compact" style="flex:1;"><option value="">(no saved songs)</option></select>
+        <button class="mini play-on" onclick="playSelectedSong()">▶ Play</button>
+        <button class="mini" onclick="ctrl({action:'stop_song'})">■ Stop Chain</button>
+        <button class="mini danger" onclick="deleteSelectedSong()">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hardware MCC (43 Arturia SysEx Registers) & Bank/Song Recall -->
+  <details id="hwMccPanel" class="card">
+    <summary>
+      <span>⚙ Hardware MCC (43 Arturia SysEx Registers) &amp; Bank/Song Recall</span>
+      <span id="hwMeta" class="status" style="margin:0;">Click to expand · 0/43 synced</span>
+    </summary>
+    <div style="margin-top:10px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div class="row" style="gap:6px;">
+          <button class="mini primary" onclick="syncHardware()">↻ Sync All From DrumBrute</button>
+          <span id="hwFwBadge" class="status" style="margin:0;">FW: --</span>
+        </div>
+        <div class="row" style="gap:6px;">
+          <span class="status" style="margin:0;">HW Recall:</span>
+          <select id="hwBank" class="compact" style="min-width:74px;">
+            <option value="0">Bank A</option>
+            <option value="1">Bank B</option>
+            <option value="2">Bank C</option>
+            <option value="3">Bank D</option>
+          </select>
+          <select id="hwPattern" class="compact" style="min-width:74px;"></select>
+          <button class="mini" onclick="recallHwPattern()">Recall Ptrn</button>
+          <select id="hwSong" class="compact" style="min-width:80px;"></select>
+          <button class="mini" onclick="recallHwSong()">Recall Song</button>
+        </div>
+      </div>
+      <div id="hwTabs" class="row" style="gap:5px;margin-bottom:6px;"></div>
+      <div id="hwGrid" class="hw-grid"></div>
+    </div>
+  </details>
+</body>
+</html>
