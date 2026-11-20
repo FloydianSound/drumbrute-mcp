@@ -2292,6 +2292,7 @@ mod tests {
 
     #[test]
     fn runtime_clock_switch_and_midi_log_work() {
+        let _guard = LinkBridge::test_lock();
         let sink = Arc::new(DryRunMidiSink::new(false));
         let link = Some(Arc::new(LinkBridge::new(128.0)));
         let seq = SequencerHandle::with_clock(
@@ -2326,6 +2327,7 @@ mod tests {
 
     #[test]
     fn internal_clock_play_stop_leaves_link_unaffected() {
+        let _guard = LinkBridge::test_lock();
         let sink = Arc::new(DryRunMidiSink::new(false));
         let link = Arc::new(LinkBridge::new(128.0));
         let disabled_link = LinkBridge::new_with_enabled(128.0, false);
@@ -2359,6 +2361,7 @@ mod tests {
 
     #[test]
     fn switching_to_link_preserves_active_link_transport() {
+        let _guard = LinkBridge::test_lock();
         let sink = Arc::new(DryRunMidiSink::new(false));
         let link = Arc::new(LinkBridge::new(128.0));
         link.set_tempo(134.0);

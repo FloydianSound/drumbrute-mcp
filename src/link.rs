@@ -11,6 +11,12 @@ pub struct LinkBridge {
 
 impl LinkBridge {
     #[cfg(test)]
+    pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LINK_TEST_LOCK: Mutex<()> = Mutex::new(());
+        LINK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
     pub fn new(initial_bpm: f64) -> Self {
         Self::new_with_enabled(initial_bpm, true)
     }
@@ -91,6 +97,7 @@ mod tests {
 
     #[test]
     fn link_bridge_updates_tempo_and_maps_beats() {
+        let _guard = LinkBridge::test_lock();
         let link = LinkBridge::new(124.0);
         assert!((link.tempo() - 124.0).abs() < 0.01);
 
