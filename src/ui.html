@@ -542,19 +542,23 @@
         st.textContent = 'Enter a pattern name to save.';
         return;
       }
-      const r = await fetch('/api/patterns', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ name, include_bpm: true })
-      });
-      const data = await r.json();
-      if (!r.ok) {
-        st.textContent = `Save error: ${data.error || r.status}`;
-        return;
+      try {
+        const r = await fetch('/api/patterns', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ name, include_bpm: true })
+        });
+        const data = await r.json();
+        if (!r.ok) {
+          st.textContent = `Save error: ${data.error || r.status}`;
+          return;
+        }
+        input.value = '';
+        updateSavedDropdown(data.patterns || [], data.saved && data.saved.name);
+        st.textContent = `Saved "${data.saved.name}".`;
+      } catch (e) {
+        st.textContent = `Network error: ${e}`;
       }
-      input.value = '';
-      updateSavedDropdown(data.patterns || [], data.saved && data.saved.name);
-      st.textContent = `Saved "${data.saved.name}".`;
     }
 
     async function loadSelectedPattern() {
@@ -563,32 +567,40 @@
       if (!name) return;
       const transition = document.getElementById('transition').value;
       const apply_bpm = document.getElementById('applySavedBpm').checked;
-      const r = await fetch(`/api/patterns/${encodeURIComponent(name)}/load`, {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ transition, apply_bpm })
-      });
-      const data = await r.json();
-      if (!r.ok) {
-        st.textContent = `Load error: ${data.error || r.status}`;
-        return;
+      try {
+        const r = await fetch(`/api/patterns/${encodeURIComponent(name)}/load`, {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ transition, apply_bpm })
+        });
+        const data = await r.json();
+        if (!r.ok) {
+          st.textContent = `Load error: ${data.error || r.status}`;
+          return;
+        }
+        applyState(data);
+        st.textContent = `Queued "${name}" (${transition}).`;
+      } catch (e) {
+        st.textContent = `Network error: ${e}`;
       }
-      applyState(data);
-      st.textContent = `Queued "${name}" (${transition}).`;
     }
 
     async function deleteSelectedPattern() {
       const name = document.getElementById('savedList').value;
       const st = document.getElementById('promptStatus');
       if (!name) return;
-      const r = await fetch(`/api/patterns/${encodeURIComponent(name)}`, { method: 'DELETE' });
-      const data = await r.json();
-      if (!r.ok) {
-        st.textContent = `Delete error: ${data.error || r.status}`;
-        return;
+      try {
+        const r = await fetch(`/api/patterns/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        const data = await r.json();
+        if (!r.ok) {
+          st.textContent = `Delete error: ${data.error || r.status}`;
+          return;
+        }
+        updateSavedDropdown(data.patterns || []);
+        st.textContent = `Deleted "${name}".`;
+      } catch (e) {
+        st.textContent = `Network error: ${e}`;
       }
-      updateSavedDropdown(data.patterns || []);
-      st.textContent = `Deleted "${name}".`;
     }
 
     async function sendPrompt() {

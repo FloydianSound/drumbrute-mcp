@@ -106,6 +106,7 @@ pub struct SequencerState {
     pub drum_map: DrumMap,
     pub pending_nudge_ms: i64,
     active_notes: Vec<(u8, u8)>,
+    last_played_step: Option<usize>,
     current_step_hits: Vec<(String, u8)>,
     last_nonempty_hits: Vec<(String, u8)>,
     live_flash_hits: Vec<(String, Instant)>,
@@ -143,6 +144,7 @@ impl SequencerState {
             drum_map,
             pending_nudge_ms: 0,
             active_notes: Vec::new(),
+            last_played_step: None,
             current_step_hits: Vec::new(),
             last_nonempty_hits: Vec::new(),
             live_flash_hits: Vec::new(),
@@ -200,14 +202,19 @@ impl SequencerState {
                 active_voices.push(v.clone());
             }
         }
+        let display_step = if self.playing {
+            self.last_played_step.unwrap_or(self.step_index)
+        } else {
+            self.step_index
+        } % self.current.steps.max(1);
         SequencerSnapshot {
             playing: self.playing,
             recording: self.recording,
             roller_division: self.roller,
             bpm: self.bpm,
             bar: self.bar_count + 1,
-            step_in_bar: (self.step_index % 16) + 1,
-            step_index: self.step_index % self.current.steps.max(1),
+            step_in_bar: (display_step % 16) + 1,
+            step_index: display_step,
             pattern_name: self.current.name.clone(),
             pattern_steps: self.current.steps,
             pattern_notation: self.current.to_notation(),
@@ -232,6 +239,7 @@ impl SequencerState {
         }
         self.playing = true;
         self.step_index = 0;
+        self.last_played_step = None;
         self.sub_tick = 0;
         self.bar_count = 0;
         true
@@ -242,6 +250,7 @@ impl SequencerState {
         let changed = self.playing || self.step_index > 0 || self.bar_count > 0;
         self.playing = false;
         self.step_index = 0;
+        self.last_played_step = None;
         self.sub_tick = 0;
         self.bar_count = 0;
         self.roller = None;
@@ -306,6 +315,7 @@ impl SequencerState {
             let mut notify = false;
             if self.sub_tick == 0 {
                 self.begin_step();
+                self.last_played_step = Some(self.step_index % self.current.steps.max(1));
                 self.finish_step();
                 notify = true;
             }
@@ -381,6 +391,7 @@ impl SequencerState {
     pub fn tick_step(&mut self, sink: &dyn MidiSink) {
         self.flush_note_offs(sink);
         self.begin_step();
+        self.last_played_step = Some(self.step_index % self.current.steps.max(1));
 
         let hits: Vec<(String, u8)> = self
             .current
@@ -682,6 +693,9 @@ impl SequencerHandle {
             let mut st = self.state.lock().unwrap();
             st.current.resize_steps(steps)?;
             st.step_index %= steps;
+            if let Some(ref mut lp) = st.last_played_step {
+                *lp %= steps;
+            }
             st.push_midi_log("UI", format!("Length -> {steps} steps"));
         }
         self.notify_state();
@@ -1494,14 +1508,18 @@ mod tests {
         st.current = Pattern::from_notation("sparse", &voices, Some(16)).unwrap();
         st.playing = true;
 
-        // Step 0 hits kick1.
+        // Step 0 hits kick1 and reports step_index=0 (step 1) without leading by 1 step.
         st.tick_step(&sink);
         let s0 = st.snapshot("dry-run", 0, None);
+        assert_eq!(s0.step_index, 0);
+        assert_eq!(s0.step_in_bar, 1);
         assert_eq!(s0.active_voices, vec!["kick1".to_string()]);
 
         // Step 1 is a rest: active_voices clears cleanly while Roller still remembers kick1.
         st.tick_step(&sink);
         let s1 = st.snapshot("dry-run", 0, None);
+        assert_eq!(s1.step_index, 1);
+        assert_eq!(s1.step_in_bar, 2);
         assert!(s1.active_voices.is_empty());
 
         st.set_roller_cc(50);
