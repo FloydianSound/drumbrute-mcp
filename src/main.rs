@@ -185,12 +185,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    let http_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+
     let app_state = AppState {
         seq: seq.clone(),
         patterns: pattern_store,
         llm_url: cli.llm_url.clone(),
         llm_model: cli.llm_model.clone(),
-        http_client: reqwest::Client::new(),
+        http_client,
     };
 
     let router = build_router(app_state);

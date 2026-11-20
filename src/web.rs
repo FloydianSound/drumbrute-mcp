@@ -673,7 +673,9 @@ async fn api_prompt(
          Output ONLY valid JSON (no markdown, no explanation) with fields: \
          {{\"name\": string, \"bpm\": number|null, \"steps\": 16|32, \"voices\": {{voice: step_string}}}}. \
          Available voices: {:?}. \
-         Step chars: X=accent, x=normal, o=ghost, .=rest. Keep strings 16 or 32 chars.",
+         Include ONLY active voices that have hits (omit silent voices). \
+         Step chars: X=accent, x=normal, o=ghost, .=rest. Keep strings exact length 16 or 32 \
+         (e.g. \"kick1\": \"X...X...X...X...\").",
         voice_list
     );
 
@@ -754,7 +756,28 @@ async fn api_prompt(
     };
 
     let pat_name = parsed.name.unwrap_or_else(|| "dj_prompt".into());
-    let pattern = match Pattern::from_notation(&pat_name, &parsed.voices, parsed.steps) {
+    let mut normalized_voices = BTreeMap::new();
+    for (raw_voice, notation) in parsed.voices {
+        if let Some(canon) = normalize_llm_voice(&raw_voice) {
+            normalized_voices.insert(canon.to_string(), notation);
+        }
+    }
+    if normalized_voices.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": "LLM response did not contain any recognized DrumBrute voices",
+                "raw": raw_content
+            })),
+        );
+    }
+    let snapped_steps = parsed.steps.map(|s| match s {
+        0..=16 => 16,
+        17..=32 => 32,
+        33..=48 => 48,
+        _ => 64,
+    });
+    let pattern = match Pattern::from_notation(&pat_name, &normalized_voices, snapped_steps) {
         Ok(p) => p,
         Err(e) => {
             return (
@@ -763,6 +786,15 @@ async fn api_prompt(
             );
         }
     };
+    if pattern.tracks.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": "LLM generated an empty pattern with no active hits",
+                "raw": raw_content
+            })),
+        );
+    }
 
     if let Some(bpm) = parsed.bpm {
         app.seq.set_bpm(bpm);
@@ -771,6 +803,7 @@ async fn api_prompt(
     {
         let mut st = app.seq.state.lock().unwrap();
         st.queue_pattern(pattern, PatternMode::Replace, transition);
+        st.push_midi_log("UI", format!("AI Prompt -> '{pat_name}' ({transition:?})"));
     }
     app.seq.notify_state();
 
@@ -782,6 +815,33 @@ async fn api_prompt(
             "state": app.seq.snapshot()
         })),
     )
+}
+
+fn normalize_llm_voice(raw: &str) -> Option<&'static str> {
+    let key = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    if let Some(&(canon, _)) = VOICES.iter().find(|&&(v, _)| v == key) {
+        return Some(canon);
+    }
+    match key.as_str() {
+        "kick" | "bd" | "kick_1" => Some("kick1"),
+        "kick_2" => Some("kick2"),
+        "sd" => Some("snare"),
+        "cp" => Some("clap"),
+        "rimshot" => Some("rim"),
+        "clave" => Some("claves"),
+        "ch" | "hihat" | "hi_hat" | "closed_hat" | "closed_hihat" => Some("hat_closed"),
+        "oh" | "open_hat" | "open_hihat" => Some("hat_open"),
+        "hi_conga" | "high_conga" => Some("conga_high"),
+        "hi_tom" | "high_tom" => Some("tom_high"),
+        "lo_conga" | "low_conga" => Some("conga_low"),
+        "lo_tom" | "low_tom" => Some("tom_low"),
+        "crash" | "ride" => Some("cymbal"),
+        "reverse_cymbal" => Some("rev_cymbal"),
+        "maraca" | "shaker" => Some("maracas"),
+        "tamb" => Some("tambourine"),
+        "fm_drum" | "laser" => Some("zap"),
+        _ => None,
+    }
 }
 
 fn strip_think_blocks(s: &str) -> String {
@@ -900,6 +960,90 @@ mod tests {
         assert!(state_json["recent_hits"].is_array());
 
         server.abort();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn api_prompt_normalizes_aliases_and_queues_pattern() {
+        let mock_llm = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                let content = concat!(
+                    "<think>planning beat...</think>\n```json\n",
+                    r#"{"name":"alias_techno","bpm":134,"steps":24,"voices":{"kick":"X...X...X...X...","hihat":"..x...x...x...x.","fm_drum":"...............X"}}"#,
+                    "\n```"
+                );
+                Json(json!({
+                    "choices": [{
+                        "message": { "role": "assistant", "content": content }
+                    }]
+                }))
+            }),
+        );
+        let llm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let llm_addr = llm_listener.local_addr().unwrap();
+        let llm_server = tokio::spawn(async move {
+            let _ = axum::serve(llm_listener, mock_llm).await;
+        });
+
+        let uniq = format!(
+            "drumbrute_prompt_test_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(uniq);
+        let _ = std::fs::remove_file(&path);
+
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink, false);
+        let patterns = Arc::new(Mutex::new(PatternStore::load(path.clone()).unwrap()));
+        let state = AppState {
+            seq,
+            patterns,
+            llm_url: format!("http://{llm_addr}/v1/chat/completions"),
+            llm_model: "gemma4:e4b".into(),
+            http_client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(state)).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .post(format!("http://{addr}/api/prompt"))
+            .json(&json!({ "prompt": "driving techno", "transition": "immediate" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["pattern"], "alias_techno");
+        assert_eq!(body["state"]["bpm"], 134.0);
+        assert_eq!(body["state"]["pattern_name"], "alias_techno");
+        assert_eq!(body["state"]["pattern_steps"], 32);
+        assert!(body["state"]["pattern_notation"]["kick1"].is_string());
+        assert!(body["state"]["pattern_notation"]["hat_closed"].is_string());
+        assert!(body["state"]["pattern_notation"]["zap"].is_string());
+        assert!(
+            body["state"]["recent_midi"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["summary"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("AI Prompt -> 'alias_techno'"))
+        );
+
+        server.abort();
+        llm_server.abort();
         let _ = std::fs::remove_file(&path);
     }
 }
