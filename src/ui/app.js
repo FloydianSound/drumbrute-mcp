@@ -186,9 +186,14 @@ let compactTab = 'transport';
 let patchSheet = { ...PATCH_DEFAULTS };
 let savedPatchSheet = { ...PATCH_DEFAULTS };
 let patchSyncTimer = null;
+let patchDirtyUntil = 0;
 let segOverrideText = null;
 let segOverrideTimer = null;
 const knobHandles = {};
+
+let localAudioEnabled = false;
+let lastSeenHitSeq = null;
+let localPadEchoQueue = [];
 
 function activeSlotVoice(i) {
   const slot = PAD_SLOTS[i].voices;
@@ -456,12 +461,16 @@ function wireTouchStrip(el, kind) {
 
 function setPatchKey(key, val, immediate = false) {
   patchSheet[key] = Number(val.toFixed(3));
+  patchDirtyUntil = performance.now() + 400;
+  if (window.DrumBruteSynth) window.DrumBruteSynth.applyPatchSheet(patchSheet);
   updatePatchDivergenceUI();
   clearTimeout(patchSyncTimer);
+  patchSyncTimer = null;
   if (immediate) {
     ctrl({ action: 'set_patch_sheet', patch_sheet: patchSheet });
   } else {
     patchSyncTimer = setTimeout(() => {
+      patchSyncTimer = null;
       ctrl({ action: 'set_patch_sheet', patch_sheet: patchSheet });
     }, 150);
   }
@@ -474,10 +483,68 @@ function togglePatchSwitch(key) {
 }
 
 function snapPatchToSaved() {
+  clearTimeout(patchSyncTimer);
+  patchSyncTimer = null;
+  patchDirtyUntil = 0;
   patchSheet = { ...PATCH_DEFAULTS, ...savedPatchSheet };
   syncAllPatchKnobs();
   ctrl({ action: 'set_patch_sheet', patch_sheet: patchSheet });
   showTransientDisplay('SnAP');
+}
+
+async function toggleLocalAudio() {
+  localAudioEnabled = !localAudioEnabled;
+  if (localAudioEnabled) {
+    lastSeenHitSeq = lastState ? (lastState.hit_seq || 0) : 0;
+    localPadEchoQueue = [];
+  }
+  if (window.DrumBruteSynth) {
+    await window.DrumBruteSynth.setEnabled(localAudioEnabled, patchSheet);
+  }
+  renderLocalAudioButtons();
+  showTransientDisplay(localAudioEnabled ? 'AU.on' : 'AU.oF');
+}
+
+function renderLocalAudioButtons() {
+  const desk = document.getElementById('localAudioBtn');
+  const mob = document.getElementById('cLocalAudioBtn');
+  if (desk) {
+    desk.className = 'mini audio-toggle' + (localAudioEnabled ? ' active' : '');
+    desk.textContent = localAudioEnabled ? '🔊 Local Preview: ON' : '🔇 Local Preview: OFF';
+  }
+  if (mob) {
+    mob.className = 'big-btn audio-toggle' + (localAudioEnabled ? ' active' : '');
+    mob.textContent = localAudioEnabled ? '🔊 Preview ON' : '🔇 Preview OFF';
+  }
+}
+
+function processAudioHits(s) {
+  const seqNum = Number(s.hit_seq || 0);
+  if (lastSeenHitSeq === null) {
+    lastSeenHitSeq = seqNum;
+    return;
+  }
+  const hits = (s.recent_hits || []).filter((h) => h.seq > lastSeenHitSeq);
+  lastSeenHitSeq = Math.max(lastSeenHitSeq, seqNum);
+  if (!localAudioEnabled || !window.DrumBruteSynth || !hits.length) return;
+
+  const now = performance.now();
+  localPadEchoQueue = localPadEchoQueue.filter((e) => e.expiresAt > now);
+
+  for (const h of hits) {
+    if (h.source === 'pad') {
+      const idx = localPadEchoQueue.findIndex((e) => e.voice === h.voice && e.vel === h.velocity);
+      if (idx !== -1) {
+        localPadEchoQueue.splice(idx, 1);
+        continue;
+      }
+    }
+    if (h.source === 'metro') {
+      window.DrumBruteSynth.triggerMetro(h.velocity >= 110, patchSheet);
+    } else {
+      window.DrumBruteSynth.triggerVoice(h.voice, h.velocity, patchSheet);
+    }
+  }
 }
 
 function updatePatchDivergenceUI() {
@@ -513,6 +580,7 @@ function syncAllPatchKnobs() {
   if (hpfBtn) hpfBtn.querySelector('.led-dot').className = 'led-dot' + (hpfOn ? ' blue-on' : '');
   if (bypBtn) bypBtn.querySelector('.led-dot').className = 'led-dot' + (bypOn ? ' on' : '');
   if (metBtn) metBtn.className = 'hw-rect' + (metOn ? ' on' : '');
+  if (window.DrumBruteSynth) window.DrumBruteSynth.applyPatchSheet(patchSheet);
   updatePatchDivergenceUI();
   renderCompactPatchList();
 }
@@ -695,6 +763,10 @@ function handlePadDown(slotIdx, ev) {
     const ratio = Math.min(1, Math.max(0, (ev.clientY - rect.top) / (rect.height || 1)));
     vel = Math.round(50 + ratio * 75);
   }
+  if (localAudioEnabled && window.DrumBruteSynth) {
+    window.DrumBruteSynth.triggerVoice(voice, vel, patchSheet);
+    localPadEchoQueue.push({ voice, vel, expiresAt: performance.now() + 600 });
+  }
   showTransientDisplay(`U.${vel}`);
   ctrl({ action: 'trigger_voice', voice, velocity: vel });
 }
@@ -820,9 +892,15 @@ function stepPageDelta(delta) {
 
 function applyState(s) {
   lastState = s;
-  if (s.patch_sheet && Object.keys(s.patch_sheet).length > 0) {
+  if (
+    patchSyncTimer === null &&
+    performance.now() >= patchDirtyUntil &&
+    s.patch_sheet &&
+    Object.keys(s.patch_sheet).length > 0
+  ) {
     patchSheet = { ...PATCH_DEFAULTS, ...s.patch_sheet };
   }
+  processAudioHits(s);
   renderStateDerived(s);
 }
 
@@ -1408,6 +1486,9 @@ async function loadPatternByName(name) {
       return;
     }
     if (meta) {
+      clearTimeout(patchSyncTimer);
+      patchSyncTimer = null;
+      patchDirtyUntil = 0;
       savedPatchSheet = { ...PATCH_DEFAULTS, ...(meta.patch_sheet || {}) };
       patchSheet = { ...savedPatchSheet };
       syncAllPatchKnobs();
@@ -1755,6 +1836,7 @@ function renderHardwarePanel() {
 initDropdowns();
 initChassisControls();
 applyViewMode();
+renderLocalAudioButtons();
 renderSongDraft();
 refresh();
 loadSavedList();

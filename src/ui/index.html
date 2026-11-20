@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arturia DrumBrute · Live Controller</title>
   <link rel="stylesheet" href="/ui/style.css" />
+  <script defer src="/ui/synth.js"></script>
   <script defer src="/ui/app.js"></script>
 </head>
 <body>
@@ -19,6 +20,7 @@
         <span id="songPill" class="pill pill-song" hidden onclick="ctrl({action:'stop_song'})" title="Click to stop active Song Chain">SONG</span>
         <span id="sseBadge" class="pill pill-warn">CONNECTING</span>
         <span id="meta" class="pill">-- BPM · Bar 1.1</span>
+        <button id="localAudioBtn" class="mini audio-toggle" onclick="toggleLocalAudio()" title="Opt-in offline Web Audio analog drum &amp; Steiner-Parker filter preview (OFF by default to prevent doubling hardware audio)">🔇 Local Preview: OFF</button>
         <button id="viewToggleBtn" class="mini primary" onclick="toggleViewMode()">📱 Compact Gig Deck</button>
       </div>
     </div>
@@ -266,6 +268,7 @@
         <button class="big-btn" onclick="ctrl({action:'revert'})">↩ Revert</button>
         <button class="big-btn" onclick="ctrl({action:'clear_mute_solo'})">Clear M/S</button>
         <button class="big-btn danger" onclick="ctrl({action:'clear_pattern'})">✕ Clear</button>
+        <button id="cLocalAudioBtn" class="big-btn audio-toggle" onclick="toggleLocalAudio()">🔇 Preview OFF</button>
       </div>
       <div class="box-label">
         <span>Roller / Looper Strip (<span id="cRollerCc">CC 9</span>)</span>

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_MIDI_LOG: usize = 16;
+const MAX_AUDIO_HITS: usize = 32;
 const LIVE_FLASH_WINDOW: Duration = Duration::from_millis(120);
 const DEFAULT_RNG_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -66,6 +67,14 @@ pub struct MidiLogEntry {
     pub dir: String,
     pub step: String,
     pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioHit {
+    pub seq: u64,
+    pub voice: String,
+    pub velocity: u8,
+    pub source: String, // "seq" | "roller" | "pad" | "midi_in" | "metro"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize, Deserialize)]
@@ -156,6 +165,8 @@ pub struct SequencerSnapshot {
     pub roller_tx_hw: bool,
     pub hardware_firmware: Option<String>,
     pub hardware_synced: usize,
+    pub hit_seq: u64,
+    pub recent_hits: Vec<AudioHit>,
 }
 
 pub struct SequencerState {
@@ -193,6 +204,8 @@ pub struct SequencerState {
     roller_hits: Vec<(String, u8)>,
     roller_pulse: u32,
     recent_midi: VecDeque<MidiLogEntry>,
+    hit_seq: u64,
+    recent_hits: VecDeque<AudioHit>,
     rng_state: u64,
     tap_times: VecDeque<Instant>,
 }
@@ -244,6 +257,8 @@ impl SequencerState {
             roller_hits: Vec::new(),
             roller_pulse: 0,
             recent_midi: VecDeque::with_capacity(MAX_MIDI_LOG),
+            hit_seq: 0,
+            recent_hits: VecDeque::with_capacity(MAX_AUDIO_HITS),
             rng_state: DEFAULT_RNG_SEED,
             tap_times: VecDeque::with_capacity(4),
         }
@@ -310,6 +325,31 @@ impl SequencerState {
         self.live_flash_hits
             .retain(|(v, ts)| v != voice && now.duration_since(*ts) < LIVE_FLASH_WINDOW);
         self.live_flash_hits.push((voice.to_string(), now));
+    }
+
+    pub fn record_audio_hit(&mut self, voice: &str, velocity: u8, source: &str) {
+        self.hit_seq = self.hit_seq.wrapping_add(1);
+        if self.recent_hits.len() >= MAX_AUDIO_HITS {
+            self.recent_hits.pop_front();
+        }
+        self.recent_hits.push_back(AudioHit {
+            seq: self.hit_seq,
+            voice: voice.to_string(),
+            velocity: velocity.clamp(1, 127),
+            source: source.to_string(),
+        });
+    }
+
+    fn record_metro_beat(&mut self, step_total: u64) {
+        let spb = self.current.time_division.steps_per_beat() as u64;
+        if spb > 0 && step_total.is_multiple_of(spb) {
+            let vel = if (step_total / spb).is_multiple_of(4) {
+                127
+            } else {
+                85
+            };
+            self.record_audio_hit("metro", vel, "metro");
+        }
     }
 
     pub fn clear_pattern(&mut self) {
@@ -440,6 +480,8 @@ impl SequencerState {
             roller_tx_hw: self.roller_tx_hw,
             hardware_firmware: self.hardware.firmware.clone(),
             hardware_synced: self.hardware.values.len(),
+            hit_seq: self.hit_seq,
+            recent_hits: self.recent_hits.iter().cloned().collect(),
         }
     }
 
@@ -468,6 +510,7 @@ impl SequencerState {
         self.playing = false;
         self.paused = true;
         self.pending_swung_hits.clear();
+        self.recent_hits.clear();
         self.flush_note_offs(sink);
         true
     }
@@ -503,6 +546,7 @@ impl SequencerState {
         self.active_song = None;
         self.pending_swung_hits.clear();
         self.current_step_hits.clear();
+        self.recent_hits.clear();
         self.flush_note_offs(sink);
         changed
     }
@@ -604,6 +648,7 @@ impl SequencerState {
             let mut notify = false;
             if self.sub_tick == 0 {
                 self.begin_step();
+                self.record_metro_beat(self.total_steps);
                 let steps = self.current.steps.max(1);
                 let play_step = if let Some(ref mut sr) = self.step_repeat {
                     let s = (sr.anchor_step + (sr.offset % sr.length.max(1))) % steps;
@@ -631,6 +676,9 @@ impl SequencerState {
                         self.active_notes.push((ch, note));
                         active.push((voice.clone(), *vel));
                     }
+                }
+                for (voice, vel) in &active {
+                    self.record_audio_hit(voice, *vel, "roller");
                 }
                 self.current_step_hits = active;
                 notify = true;
@@ -668,6 +716,7 @@ impl SequencerState {
                     for hit in ready {
                         sink.send_note_on(hit.channel, hit.note, hit.velocity);
                         self.active_notes.push((hit.channel, hit.note));
+                        self.record_audio_hit(&hit.voice, hit.velocity, "seq");
                         self.current_step_hits.push((hit.voice, hit.velocity));
                     }
                     self.last_nonempty_hits = self.current_step_hits.clone();
@@ -715,6 +764,7 @@ impl SequencerState {
         self.flush_note_offs(sink);
         self.pending_swung_hits.clear();
         self.begin_step();
+        self.record_metro_beat(self.total_steps);
 
         let steps = self.current.steps.max(1);
         let pps = self.current.time_division.pulses_per_step();
@@ -791,6 +841,7 @@ impl SequencerState {
             if delay == 0 {
                 sink.send_note_on(ch, note, vel);
                 self.active_notes.push((ch, note));
+                self.record_audio_hit(&voice, vel, "seq");
                 fired_hits.push((voice, vel));
             } else {
                 self.pending_swung_hits.push(PendingSwungHit {
@@ -1162,6 +1213,7 @@ impl SequencerHandle {
                 self.sink.send_note_on(ch, note, vel);
                 self.sink.send_note_off(ch, note);
                 st.record_live_flash(voice);
+                st.record_audio_hit(voice, vel, "pad");
                 st.push_midi_log("OUT", format!("Pad {voice} (#{note} vel {vel})"));
             }
         }
@@ -1987,6 +2039,7 @@ pub fn apply_midi_input_msg_with_notify(
         } => {
             if let Some(voice) = st.drum_map.voice_for_note(channel, note).map(str::to_string) {
                 st.record_live_flash(&voice);
+                st.record_audio_hit(&voice, velocity, "midi_in");
                 if let Some((_, step)) = st.record_live_note(channel, note, velocity) {
                     st.push_midi_log(
                         "IN",
@@ -2971,5 +3024,129 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn audio_hit_stream_tracks_seq_swung_roller_pad_and_metro_monotonically() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink.clone(), false);
+
+        {
+            let mut st = seq.state.lock().unwrap();
+            let mut v = BTreeMap::new();
+            v.insert("kick1".into(), "X...............".into());
+            v.insert("hat_closed".into(), ".x..............".into());
+            st.current = Pattern::from_notation("hit_test", &v, Some(16)).unwrap();
+            st.current.swing = 67; // swing_delay_pulses(67, 6) == 2 pulses on odd steps
+            st.playing = true;
+
+            // Step 0, pulse 0 -> metro downbeat (vel 127) + kick1 (vel 120, source "seq").
+            st.tick_pulse(sink.as_ref());
+            let snap0 = st.snapshot("dry-run", 0, None);
+            assert!(
+                snap0
+                    .recent_hits
+                    .iter()
+                    .any(|h| h.source == "metro" && h.voice == "metro" && h.velocity == 127)
+            );
+            assert!(
+                snap0
+                    .recent_hits
+                    .iter()
+                    .any(|h| h.source == "seq" && h.voice == "kick1" && h.velocity == 120)
+            );
+
+            // Finish step 0 (pulses 1..5).
+            for _ in 1..6 {
+                st.tick_pulse(sink.as_ref());
+            }
+
+            // Step 1 pulse 0 -> hat_closed is odd step, delayed by 2 pulses (not fired yet).
+            let before_odd_step = st.hit_seq;
+            st.tick_pulse(sink.as_ref());
+            assert_eq!(st.hit_seq, before_odd_step);
+
+            // Pulse 1 -> still waiting; pulse 2 -> swung hat_closed fires!
+            st.tick_pulse(sink.as_ref());
+            assert_eq!(st.hit_seq, before_odd_step);
+            st.tick_pulse(sink.as_ref());
+            assert!(
+                st.recent_hits
+                    .iter()
+                    .any(|h| h.seq > before_odd_step && h.source == "seq" && h.voice == "hat_closed")
+            );
+
+            // Advance to step 4 (beat 2) -> metro beat vel == 85.
+            for _ in 3..6 {
+                st.tick_pulse(sink.as_ref());
+            }
+            for _ in 0..12 {
+                st.tick_pulse(sink.as_ref());
+            }
+            st.tick_pulse(sink.as_ref());
+            assert!(
+                st.recent_hits
+                    .iter()
+                    .any(|h| h.source == "metro" && h.voice == "metro" && h.velocity == 85)
+            );
+
+            // Roller repeats on 1/32 (every 3 pulses).
+            let pre_roller = st.hit_seq;
+            st.set_roller_cc(100);
+            st.sub_tick = 1;
+            st.tick_pulse(sink.as_ref());
+            assert!(
+                st.recent_hits
+                    .iter()
+                    .any(|h| h.seq > pre_roller && h.source == "roller")
+            );
+            st.set_roller_cc(0);
+        }
+
+        // Pad trigger and incoming MIDI NoteOn.
+        seq.trigger_voice("snare", 104);
+        let snap_pad = seq.snapshot();
+        let last_pad = snap_pad.recent_hits.last().unwrap();
+        assert_eq!(last_pad.source, "pad");
+        assert_eq!(last_pad.voice, "snare");
+        assert_eq!(last_pad.velocity, 104);
+
+        {
+            let mut st = seq.state.lock().unwrap();
+            let mut tracker = MidiClockTracker::default();
+            let prev_seq = st.hit_seq;
+            apply_midi_input_msg(
+                &mut st,
+                sink.as_ref(),
+                &mut tracker,
+                false,
+                MidiInputMsg::NoteOn {
+                    channel: 9,
+                    note: 52,
+                    velocity: 111,
+                },
+            );
+            assert!(st.hit_seq > prev_seq);
+            let last_midi = st.recent_hits.back().unwrap();
+            assert_eq!(last_midi.source, "midi_in");
+            assert_eq!(last_midi.voice, "zap");
+            assert_eq!(last_midi.velocity, 111);
+
+            // Verify strictly monotonic sequence IDs across buffered hits.
+            let seqs: Vec<u64> = st.recent_hits.iter().map(|h| h.seq).collect();
+            assert!(seqs.windows(2).all(|w| w[0] < w[1]));
+
+            // Ring buffer caps at MAX_AUDIO_HITS after >50 hits, and stop preserves monotonic hit_seq.
+            for i in 0..55 {
+                st.record_audio_hit("clap", 90 + (i % 20) as u8, "pad");
+            }
+            assert_eq!(st.recent_hits.len(), MAX_AUDIO_HITS);
+            let peak_seq = st.hit_seq;
+            st.stop_playback(sink.as_ref());
+            assert!(st.recent_hits.is_empty());
+            assert_eq!(st.hit_seq, peak_seq);
+            st.record_audio_hit("kick1", 100, "pad");
+            assert_eq!(st.hit_seq, peak_seq + 1);
+        }
     }
 }

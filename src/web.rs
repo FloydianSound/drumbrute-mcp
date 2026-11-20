@@ -29,6 +29,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_html))
         .route("/ui/style.css", get(ui_css))
+        .route("/ui/synth.js", get(ui_synth_js))
         .route("/ui/app.js", get(ui_js))
         .route("/mcp", post(mcp_http))
         .route("/api/state", get(api_state))
@@ -56,6 +57,13 @@ async fn ui_css() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         include_str!("ui/style.css"),
+    )
+}
+
+async fn ui_synth_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        include_str!("ui/synth.js"),
     )
 }
 
@@ -843,6 +851,9 @@ mod tests {
         assert!(html.contains(r#"id="compactView""#));
         assert!(html.contains("PATCH SHEET"));
         assert!(html.contains("<svg"));
+        assert!(html.contains("/ui/synth.js"));
+        assert!(html.contains(r#"id="localAudioBtn""#));
+        assert!(html.contains(r#"id="cLocalAudioBtn""#));
 
         let css_resp = client.get(format!("{base}/ui/style.css")).send().await.unwrap();
         assert_eq!(css_resp.status(), StatusCode::OK);
@@ -855,6 +866,18 @@ mod tests {
         assert!(css_ct.contains("text/css"), "ct={css_ct}");
         let css = css_resp.text().await.unwrap();
         assert!(css.contains(".wood-cheek-l"));
+
+        let synth_resp = client.get(format!("{base}/ui/synth.js")).send().await.unwrap();
+        assert_eq!(synth_resp.status(), StatusCode::OK);
+        let synth_ct = synth_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(synth_ct.contains("application/javascript"), "ct={synth_ct}");
+        let synth_js = synth_resp.text().await.unwrap();
+        assert!(synth_js.contains("DrumBruteSynth"));
 
         let js_resp = client.get(format!("{base}/ui/app.js")).send().await.unwrap();
         assert_eq!(js_resp.status(), StatusCode::OK);
@@ -873,6 +896,8 @@ mod tests {
         let state_json: Value = state_resp.json().await.unwrap();
         assert_eq!(state_json["bpm"], 128.0);
         assert_eq!(state_json["pattern_steps"], 16);
+        assert!(state_json["hit_seq"].is_u64());
+        assert!(state_json["recent_hits"].is_array());
 
         server.abort();
         let _ = std::fs::remove_file(&path);
