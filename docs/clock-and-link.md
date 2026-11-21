@@ -41,3 +41,9 @@ Use this when **Traktor Pro 4** (with Ableton Link enabled) is your deck master:
    ```
 3. `drumbrute-mcp` joins Link (`QUANTUM = 4.0`, Start/Stop Sync enabled), snaps playback start to the next 16th-note boundary on Link's 4-beat grid, schedules pulses via `time_at_beat`, and forwards `0xF8`/`0xFA`/`0xFC` to the DrumBrute. Pressing physical **Play/Pause** (`MMC 06 02` / Ch 1 `CC 54`) or **Stop** (`MMC 06 01` / Ch 1 `CC 51`) on the DrumBrute (with `Transports = Both`) starts or stops both `drumbrute-mcp` and global Ableton Link transport.
 4. Use `-10ms` / `+10ms` in the Web UI (or `nudge_ms` in MCP) to compensate for any USB-MIDI vs audio-interface latency offset (`±250 ms`).
+
+## 4. Pause/Continue, Tap Tempo & OSC Sync Out
+
+- **Pause / Continue (`0xFB`):** Pausing holds `step_index`, `bar`, and per-voice polyrhythm counters in place; Continue resumes on the next step without resetting to bar 1.
+- **Tap Tempo:** Available from the Web UI and MCP (`transport` `action: "tap_tempo"`), respecting the synced DrumBrute Tap Tempo window (`0x4112`, 2–4 taps) and resetting stale taps automatically.
+- **UDP OSC Sync (`--osc-target <HOST:PORT>`):** Runs alongside any clock mode (IPv4 or IPv6), emitting `/drumbrute/transport`, `/drumbrute/bar`, `/drumbrute/step`, `/drumbrute/hit/<voice>`, and `/drumbrute/hit` on every play start (including Bar 0, Step 0), hit, and bar/step advance without blocking the 24 PPQN MIDI thread.

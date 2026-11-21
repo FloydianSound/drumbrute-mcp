@@ -1,9 +1,13 @@
-name: Windows Build
+name: Build & Release
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -29,8 +33,64 @@ jobs:
       - name: Build release executable
         run: cargo build --release
 
+      - name: Stage Windows binary
+        shell: pwsh
+        run: Copy-Item target/release/drumbrute-mcp.exe drumbrute-mcp-windows-x86_64.exe
+
       - name: Upload drumbrute-mcp.exe
         uses: actions/upload-artifact@v4
         with:
           name: drumbrute-mcp-windows-x86_64
-          path: target/release/drumbrute-mcp.exe
+          path: drumbrute-mcp-windows-x86_64.exe
+
+  build-linux:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies (ALSA & libclang)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libclang-dev pkg-config
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Stage Linux binary
+        run: cp target/release/drumbrute-mcp drumbrute-mcp-linux-x86_64
+
+      - name: Upload drumbrute-mcp-linux-x86_64
+        uses: actions/upload-artifact@v4
+        with:
+          name: drumbrute-mcp-linux-x86_64
+          path: drumbrute-mcp-linux-x86_64
+
+  attach-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Upload release binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" \
+            dist/drumbrute-mcp-windows-x86_64/drumbrute-mcp-windows-x86_64.exe \
+            dist/drumbrute-mcp-linux-x86_64/drumbrute-mcp-linux-x86_64 \
+            --clobber

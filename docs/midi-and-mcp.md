@@ -55,7 +55,7 @@ When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.
 - `DELETE /api/songs/{name}` — Deletes a saved Song Chain from disk.
 - `POST /api/songs/{name}/play` — Resolves and immediately starts playing a Song Chain from bar 1, advancing entries at bar boundaries.
 - `GET /api/library/export` — Downloads the full `--patterns-file` library (patterns, patch sheets, and songs) as `drumbrute-patterns.json`.
-- `POST /api/library/import` — `{ "patterns": {...}, "songs": {...}, "replace": false }` validates and merges (or replaces) patterns and songs in `--patterns-file`.
+- `POST /api/library/import` — `{ "patterns": {...}, "songs": {...}, "replace": false }` validates patterns, songs, and `(bank, slot)` bounds (`0..=3`, `0..=15`) atomically, clears colliding Bank/Slot assignments, and merges (or replaces) into `--patterns-file`.
 - `GET /api/hardware` — Returns firmware version, synced `0x41` SysEx register values, and the complete 43-parameter DrumBrute MCC schema (`Controller`, `Global`, `Roller`, `Transport`, `Drum Map`).
 - `POST /api/hardware/sync` — Queries Universal Device Inquiry (`F0 7E 7F 06 01 F7`) and reads all 43 `0x41` registers from the connected DrumBrute (auto-syncing `DrumMap`, MIDI channel, and Roller CC).
 - `POST /api/hardware/param` — `{ "param": 43, "value": 1 }` validates and writes any of the 43 Arturia `0x41` registers via SysEx.
@@ -74,8 +74,9 @@ When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.
 - `song_mode` — `play` (with `name`) or `stop` a saved Song Chain.
 
 ### UDP OSC Out (`--osc-target <HOST:PORT>`)
+Supports both IPv4 (`127.0.0.1:7000`) and IPv6 (`[::1]:7000`) targets, binding the matching local socket family automatically:
 - `/drumbrute/hit/<voice>` (`float 0.0..1.0`) — Normalized velocity per fired voice (`seq`, `roller`, `pad`, `midi_in`, `metro`).
 - `/drumbrute/hit` (`string voice`, `int32 velocity`, `float norm`, `string source`) — Combined hit event.
-- `/drumbrute/bar` (`int32 bar`, `float bpm`) — Emitted on bar boundaries while playing.
-- `/drumbrute/step` (`int32 bar`, `int32 step_in_bar`, `int32 step_index`, `float bpm`) — Emitted on step advance while playing.
+- `/drumbrute/bar` (`int32 bar`, `float bpm`) — Emitted on bar boundaries and playback start at step 0.
+- `/drumbrute/step` (`int32 bar`, `int32 step_in_bar`, `int32 step_index`, `float bpm`) — Emitted on playback start and step advance while playing.
 - `/drumbrute/transport` (`int32 playing`) — `1` on play, `0` on stop/pause.
