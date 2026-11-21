@@ -2,6 +2,7 @@ mod drumbrute;
 mod link;
 mod mcp;
 mod midi;
+mod osc;
 mod sequencer;
 mod sysex;
 mod web;
@@ -85,6 +86,10 @@ struct Cli {
         env = "DRUMBRUTE_PATTERNS_FILE"
     )]
     patterns_file: PathBuf,
+
+    /// Optional UDP OSC target (HOST:PORT, e.g. 127.0.0.1:7000) for hit, bar, and transport triggers
+    #[arg(long, env = "DRUMBRUTE_OSC_TARGET")]
+    osc_target: Option<String>,
 }
 
 #[tokio::main]
@@ -180,8 +185,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let pattern_store = Arc::new(Mutex::new(PatternStore::load(cli.patterns_file.clone())?));
 
+    if let Some(target) = &cli.osc_target {
+        let _osc_task = osc::spawn_osc_bridge(seq.clone(), target.clone()).await?;
+    }
+
     if cli.mcp_stdio {
-        mcp::run_stdio_loop(seq).await?;
+        mcp::run_stdio_loop(seq, pattern_store).await?;
         return Ok(());
     }
 
@@ -216,6 +225,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     eprintln!("  Clock source     : {:?}", snap.clock_source);
     eprintln!("  LLM endpoint     : {} ({})", cli.llm_url, cli.llm_model);
+    if let Some(target) = &cli.osc_target {
+        eprintln!("  OSC hit target   : udp://{target}");
+    }
 
     axum::serve(listener, router).await?;
     Ok(())

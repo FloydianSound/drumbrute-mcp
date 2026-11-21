@@ -40,6 +40,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/songs", get(api_songs_list).post(api_songs_save))
         .route("/api/songs/{name}", delete(api_songs_delete))
         .route("/api/songs/{name}/play", post(api_songs_play))
+        .route("/api/library/export", get(api_library_export))
+        .route("/api/library/import", post(api_library_import))
         .route("/api/hardware", get(api_hardware_get))
         .route("/api/hardware/sync", post(api_hardware_sync))
         .route("/api/hardware/param", post(api_hardware_param))
@@ -78,7 +80,7 @@ async fn mcp_http(
     State(app): State<AppState>,
     Json(req): Json<JsonRpcRequest>,
 ) -> impl IntoResponse {
-    match handle_rpc(&app.seq, req) {
+    match handle_rpc(&app.seq, &app.patterns, req) {
         Some(resp) => (StatusCode::OK, Json(serde_json::to_value(resp).unwrap())),
         None => (StatusCode::NO_CONTENT, Json(json!({}))),
     }
@@ -334,6 +336,61 @@ async fn api_songs_play(
         Ok(()) => (
             StatusCode::OK,
             Json(serde_json::to_value(app.seq.snapshot()).unwrap()),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportLibraryReq {
+    #[serde(default)]
+    patterns: BTreeMap<String, SavedPattern>,
+    #[serde(default)]
+    songs: BTreeMap<String, Song>,
+    replace: Option<bool>,
+}
+
+async fn api_library_export(State(app): State<AppState>) -> impl IntoResponse {
+    let raw = match app.patterns.lock().unwrap().export_json() {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                json!({ "error": e }).to_string(),
+            )
+                .into_response();
+        }
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"drumbrute-patterns.json\"",
+            ),
+        ],
+        raw,
+    )
+    .into_response()
+}
+
+async fn api_library_import(
+    State(app): State<AppState>,
+    Json(req): Json<ImportLibraryReq>,
+) -> impl IntoResponse {
+    let replace = req.replace.unwrap_or(false);
+    let mut store = app.patterns.lock().unwrap();
+    match store.import_library(req.patterns, req.songs, replace) {
+        Ok((imported_patterns, imported_songs)) => (
+            StatusCode::OK,
+            Json(json!({
+                "imported_patterns": imported_patterns,
+                "imported_songs": imported_songs,
+                "patterns": store.list(),
+                "songs": store.list_songs(),
+            })),
         ),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     }
@@ -1044,6 +1101,80 @@ mod tests {
 
         server.abort();
         llm_server.abort();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn api_library_export_and_import_roundtrip() {
+        let uniq = format!(
+            "drumbrute_lib_test_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(uniq);
+        let _ = std::fs::remove_file(&path);
+
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(128.0, DrumMap::default(), sink, false);
+        let patterns = Arc::new(Mutex::new(PatternStore::load(path.clone()).unwrap()));
+        let state = AppState {
+            seq,
+            patterns,
+            llm_url: "http://127.0.0.1:11434/v1/chat/completions".into(),
+            llm_model: "gemma4:e4b".into(),
+            http_client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(state)).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let import_body = json!({
+            "replace": true,
+            "patterns": {
+                "warehouse": {
+                    "name": "warehouse",
+                    "steps": 16,
+                    "voices": { "kick1": "X...X...X...X..." },
+                    "bpm": 132.0
+                }
+            },
+            "songs": {
+                "warmup": {
+                    "name": "warmup",
+                    "loop_song": false,
+                    "steps": [{ "pattern": "warehouse", "bars": 4 }]
+                }
+            }
+        });
+        let imp = client
+            .post(format!("http://{addr}/api/library/import"))
+            .json(&import_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(imp.status(), StatusCode::OK);
+        let imp_json: Value = imp.json().await.unwrap();
+        assert_eq!(imp_json["imported_patterns"], 1);
+        assert_eq!(imp_json["imported_songs"], 1);
+
+        let exp = client
+            .get(format!("http://{addr}/api/library/export"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(exp.status(), StatusCode::OK);
+        let exp_json: Value = exp.json().await.unwrap();
+        assert_eq!(exp_json["patterns"]["warehouse"]["bpm"], 132.0);
+        assert_eq!(exp_json["songs"]["warmup"]["steps"][0]["bars"], 4);
+
+        server.abort();
         let _ = std::fs::remove_file(&path);
     }
 }

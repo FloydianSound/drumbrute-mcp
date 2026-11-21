@@ -624,6 +624,15 @@ pub struct PatternStore {
 }
 
 impl PatternStore {
+    #[cfg(test)]
+    pub fn in_memory() -> Self {
+        Self {
+            path: PathBuf::new(),
+            patterns: BTreeMap::new(),
+            songs: BTreeMap::new(),
+        }
+    }
+
     pub fn load(path: PathBuf) -> Result<Self, String> {
         if !path.exists() {
             return Ok(Self {
@@ -658,24 +667,22 @@ impl PatternStore {
             .find(|p| p.bank == Some(bank) && p.slot == Some(slot))
     }
 
+    fn clear_slot_collision(&mut self, keep_name: &str, bank: u8, slot: u8) {
+        for existing in self.patterns.values_mut() {
+            if existing.name != keep_name
+                && existing.bank == Some(bank)
+                && existing.slot == Some(slot)
+            {
+                existing.bank = None;
+                existing.slot = None;
+            }
+        }
+    }
+
     pub fn save(&mut self, mut entry: SavedPattern) -> Result<SavedPattern, String> {
         let clean = validate_store_name(&entry.name, "pattern")?;
-        match (entry.bank, entry.slot) {
-            (Some(b), Some(s)) => {
-                if b > 3 || s > 15 {
-                    return Err(format!(
-                        "bank must be 0..=3 (A..D) and slot 0..=15 (got {b}:{s})"
-                    ));
-                }
-                for existing in self.patterns.values_mut() {
-                    if existing.name != clean && existing.bank == Some(b) && existing.slot == Some(s) {
-                        existing.bank = None;
-                        existing.slot = None;
-                    }
-                }
-            }
-            (None, None) => {}
-            _ => return Err("bank and slot must both be set or both omitted".to_string()),
+        if let Some((b, s)) = validate_bank_slot(entry.bank, entry.slot)? {
+            self.clear_slot_collision(&clean, b, s);
         }
         entry.name = clean.clone();
         self.patterns.insert(clean, entry.clone());
@@ -728,20 +735,110 @@ impl PatternStore {
         }
     }
 
+    #[cfg(test)]
+    pub fn upsert(&mut self, entry: SavedPattern) -> Result<SavedPattern, String> {
+        self.save(entry)
+    }
+
+    #[cfg(test)]
+    pub fn upsert_song(&mut self, song: Song) -> Result<Song, String> {
+        self.save_song(song)
+    }
+
+    pub fn export_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(&PatternFile {
+            patterns: self.patterns.clone(),
+            songs: self.songs.clone(),
+        })
+        .map_err(|e| format!("failed to serialize patterns: {e}"))
+    }
+
+    pub fn import_library(
+        &mut self,
+        patterns: BTreeMap<String, SavedPattern>,
+        songs: BTreeMap<String, Song>,
+        replace: bool,
+    ) -> Result<(usize, usize), String> {
+        let mut validated_patterns = Vec::with_capacity(patterns.len());
+        for (key, mut p) in patterns {
+            if p.name.trim().is_empty() {
+                p.name = key;
+            }
+            let clean = validate_store_name(&p.name, "pattern")?;
+            let _ = validate_bank_slot(p.bank, p.slot)?;
+            let _ = p.to_pattern()?;
+            p.name = clean;
+            validated_patterns.push(p);
+        }
+
+        let mut validated_songs = Vec::with_capacity(songs.len());
+        for (key, mut s) in songs {
+            if s.name.trim().is_empty() {
+                s.name = key;
+            }
+            let clean = validate_store_name(&s.name, "song")?;
+            if s.steps.is_empty() {
+                return Err(format!("song '{clean}' must contain at least 1 step"));
+            }
+            for step in &s.steps {
+                if step.pattern.trim().is_empty() {
+                    return Err(format!("song '{clean}' has an empty step pattern name"));
+                }
+                if step.bars == 0 {
+                    return Err(format!("song '{clean}' step '{}' must have bars >= 1", step.pattern));
+                }
+            }
+            s.name = clean;
+            validated_songs.push(s);
+        }
+
+        if replace {
+            self.patterns.clear();
+            self.songs.clear();
+        }
+        let pat_count = validated_patterns.len();
+        let song_count = validated_songs.len();
+        for p in validated_patterns {
+            if let (Some(b), Some(s)) = (p.bank, p.slot) {
+                self.clear_slot_collision(&p.name, b, s);
+            }
+            self.patterns.insert(p.name.clone(), p);
+        }
+        for s in validated_songs {
+            self.songs.insert(s.name.clone(), s);
+        }
+        self.persist()?;
+        Ok((pat_count, song_count))
+    }
+
     fn persist(&self) -> Result<(), String> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(());
+        }
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
-        let raw = serde_json::to_string_pretty(&PatternFile {
-            patterns: self.patterns.clone(),
-            songs: self.songs.clone(),
-        })
-        .map_err(|e| format!("failed to serialize patterns: {e}"))?;
+        let raw = self.export_json()?;
         std::fs::write(&self.path, raw)
             .map_err(|e| format!("failed to write {}: {e}", self.path.display()))
+    }
+}
+
+fn validate_bank_slot(bank: Option<u8>, slot: Option<u8>) -> Result<Option<(u8, u8)>, String> {
+    match (bank, slot) {
+        (Some(b), Some(s)) => {
+            if b > 3 || s > 15 {
+                return Err(format!(
+                    "bank must be 0..=3 (A..D) and slot 0..=15 (got {b}:{s})"
+                ));
+            }
+            Ok(Some((b, s)))
+        }
+        (None, None) => Ok(None),
+        _ => Err("bank and slot must both be set or both omitted".to_string()),
     }
 }
 
@@ -1019,5 +1116,58 @@ mod tests {
         assert!(pat.clear_voice("snare"));
         assert!(!pat.tracks.contains_key("snare"));
         assert!(pat.tracks.contains_key("kick1"));
+    }
+
+    #[test]
+    fn import_library_validates_and_deduplicates_bank_slots() {
+        let mut store = PatternStore::in_memory();
+        let make_pat = |name: &str, bank: Option<u8>, slot: Option<u8>| {
+            let mut voices = BTreeMap::new();
+            voices.insert("kick1".to_string(), "X...X...X...X...".to_string());
+            SavedPattern {
+                name: name.to_string(),
+                steps: 16,
+                voices,
+                bpm: Some(128.0),
+                bank,
+                slot,
+                swing: 50,
+                randomness: 0,
+                time_division: TimeDivision::Sixteenth,
+                polyrhythm: false,
+                voice_lengths: BTreeMap::new(),
+                voice_swing: BTreeMap::new(),
+                voice_randomness: BTreeMap::new(),
+                patch_sheet: BTreeMap::new(),
+            }
+        };
+
+        store.save(make_pat("existing_a1", Some(0), Some(0))).unwrap();
+
+        // Out-of-range bank/slot fails atomically without mutating store.
+        let mut bad_range = BTreeMap::new();
+        bad_range.insert("bad".into(), make_pat("bad", Some(4), Some(0)));
+        assert!(store.import_library(bad_range, BTreeMap::new(), false).is_err());
+        assert_eq!(store.list().len(), 1);
+
+        // Partial bank without slot fails atomically.
+        let mut bad_half = BTreeMap::new();
+        bad_half.insert("half".into(), make_pat("half", Some(1), None));
+        assert!(store.import_library(bad_half, BTreeMap::new(), false).is_err());
+        assert_eq!(store.list().len(), 1);
+
+        // Colliding bank/slot clears both pre-existing and earlier imported duplicates.
+        let mut batch = BTreeMap::new();
+        batch.insert("alpha".into(), make_pat("alpha", Some(0), Some(0)));
+        batch.insert("beta".into(), make_pat("beta", Some(0), Some(0)));
+        let (p_cnt, s_cnt) = store.import_library(batch, BTreeMap::new(), false).unwrap();
+        assert_eq!((p_cnt, s_cnt), (2, 0));
+
+        assert_eq!(store.get("existing_a1").unwrap().bank, None);
+        assert_eq!(store.get("existing_a1").unwrap().slot, None);
+        assert_eq!(store.get("alpha").unwrap().bank, None);
+        assert_eq!(store.get("alpha").unwrap().slot, None);
+        assert_eq!(store.get("beta").unwrap().bank, Some(0));
+        assert_eq!(store.get("beta").unwrap().slot, Some(0));
     }
 }

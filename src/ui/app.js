@@ -1648,6 +1648,52 @@ async function deleteSelectedSong() {
   }
 }
 
+function exportLibrary() {
+  window.location.href = '/api/library/export';
+}
+
+async function importLibraryFile(input) {
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  const st = document.getElementById('promptStatus');
+  const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const hasPatterns = Object.prototype.hasOwnProperty.call(parsed || {}, 'patterns');
+    const hasSongs = Object.prototype.hasOwnProperty.call(parsed || {}, 'songs');
+    if (
+      !isPlainObj(parsed) ||
+      (!hasPatterns && !hasSongs) ||
+      (hasPatterns && !isPlainObj(parsed.patterns)) ||
+      (hasSongs && !isPlainObj(parsed.songs))
+    ) {
+      st.textContent = 'Import error: JSON must be an object containing a "patterns" and/or "songs" object.';
+      return;
+    }
+    const r = await fetch('/api/library/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        patterns: hasPatterns ? parsed.patterns : {},
+        songs: hasSongs ? parsed.songs : {},
+        replace: false
+      })
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      st.textContent = `Import error: ${data.error || r.status}`;
+      return;
+    }
+    updateSavedDropdown(data.patterns || []);
+    updateSongsDropdown(data.songs || []);
+    st.textContent = `Imported ${data.imported_patterns} patterns & ${data.imported_songs} songs.`;
+  } catch (e) {
+    st.textContent = `Import failed: ${e}`;
+  }
+}
+
 async function sendPrompt() {
   const prompt = document.getElementById('prompt').value.trim();
   if (!prompt) return;

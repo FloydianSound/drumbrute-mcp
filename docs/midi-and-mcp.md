@@ -54,6 +54,8 @@ When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.
 - `POST /api/songs` — `{ "name": "...", "steps": [{ "pattern": "...", "bars": 4 }], "loop_song": true }` saves a Song Chain to `--patterns-file`.
 - `DELETE /api/songs/{name}` — Deletes a saved Song Chain from disk.
 - `POST /api/songs/{name}/play` — Resolves and immediately starts playing a Song Chain from bar 1, advancing entries at bar boundaries.
+- `GET /api/library/export` — Downloads the full `--patterns-file` library (patterns, patch sheets, and songs) as `drumbrute-patterns.json`.
+- `POST /api/library/import` — `{ "patterns": {...}, "songs": {...}, "replace": false }` validates and merges (or replaces) patterns and songs in `--patterns-file`.
 - `GET /api/hardware` — Returns firmware version, synced `0x41` SysEx register values, and the complete 43-parameter DrumBrute MCC schema (`Controller`, `Global`, `Roller`, `Transport`, `Drum Map`).
 - `POST /api/hardware/sync` — Queries Universal Device Inquiry (`F0 7E 7F 06 01 F7`) and reads all 43 `0x41` registers from the connected DrumBrute (auto-syncing `DrumMap`, MIDI channel, and Roller CC).
 - `POST /api/hardware/param` — `{ "param": 43, "value": 1 }` validates and writes any of the 43 Arturia `0x41` registers via SysEx.
@@ -65,5 +67,15 @@ When running without `--mcp-stdio`, the HTTP server (`--listen`, default `0.0.0.
 ### MCP Tools (`tools/list`)
 - `get_state` — Current snapshot, all 17 voices, and notation legend.
 - `queue_pattern` — Queue `voices`, `name`, `steps` (`16|32|48|64`), `transition`, `mode` (`replace|layer`), and optional `bpm`, `swing`, `randomness`, `time_division`, `polyrhythm`, `voice_lengths`.
-- `transport` — `play`, `pause`, `stop`, `set_bpm`, `nudge_ms`, `revert`.
+- `transport` — `play`, `pause`, `stop`, `set_bpm`, `tap_tempo`, `nudge_ms`, `revert`.
 - `mute_voices` — `mute`, `unmute`, `clear_all`, `solo`, `unsolo`, `clear_solo`.
+- `list_library` — List all saved pattern presets and Song Chains.
+- `load_preset` — Load a saved preset by `name` with optional `transition`, `apply_bpm`, and `sync_hardware`.
+- `song_mode` — `play` (with `name`) or `stop` a saved Song Chain.
+
+### UDP OSC Out (`--osc-target <HOST:PORT>`)
+- `/drumbrute/hit/<voice>` (`float 0.0..1.0`) — Normalized velocity per fired voice (`seq`, `roller`, `pad`, `midi_in`, `metro`).
+- `/drumbrute/hit` (`string voice`, `int32 velocity`, `float norm`, `string source`) — Combined hit event.
+- `/drumbrute/bar` (`int32 bar`, `float bpm`) — Emitted on bar boundaries while playing.
+- `/drumbrute/step` (`int32 bar`, `int32 step_in_bar`, `int32 step_index`, `float bpm`) — Emitted on step advance while playing.
+- `/drumbrute/transport` (`int32 playing`) — `1` on play, `0` on stop/pause.

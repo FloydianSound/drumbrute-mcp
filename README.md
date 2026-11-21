@@ -27,6 +27,7 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 - `--llm-model <MODEL>` — Model name passed to `--llm-url`.
 - `--drum-map <PATH>` — Optional JSON file overriding default DrumBrute MIDI channel/note numbers.
 - `--patterns-file <PATH>` — JSON file for saving and loading Web UI drum patterns (default `drumbrute-patterns.json`, env `DRUMBRUTE_PATTERNS_FILE`).
+- `--osc-target <HOST:PORT>` — Optional UDP OSC target (e.g. `127.0.0.1:7000`, env `DRUMBRUTE_OSC_TARGET`) for `/drumbrute/hit/<voice>`, `/drumbrute/hit`, `/drumbrute/bar`, `/drumbrute/step`, and `/drumbrute/transport` triggers.
 - `--mcp-stdio` — Run MCP JSON-RPC 2.0 over stdin/stdout for desktop MCP clients.
 
 ## Documentation
@@ -48,8 +49,11 @@ Run `drumbrute-mcp --help` for full parser-driven options:
 
 - `get_state` — Current BPM, bar/step, active pattern (`X`/`x`/`o`/`.`), muted/soloed voices, swing/randomness/polyrhythm/time division, and all 17 DrumBrute voices.
 - `queue_pattern` — Queue a new beat with bar-quantized transitions (`immediate`, `next_bar`, `fill_1bar`, `morph_4bars`), `replace`/`layer` modes, and optional `swing`, `randomness`, `time_division`, `polyrhythm`, and `voice_lengths`.
-- `transport` — `play`, `pause`, `stop`, `set_bpm`, `nudge_ms` (manual phase beatmatch), and `revert` (undo to previous beat).
+- `transport` — `play`, `pause`, `stop`, `set_bpm`, `tap_tempo`, `nudge_ms` (manual phase beatmatch), and `revert` (undo to previous beat).
 - `mute_voices` — Live mute/unmute and solo/unsolo per voice (`mute`, `unmute`, `clear_all`, `solo`, `unsolo`, `clear_solo`).
+- `list_library` — List all saved pattern presets and Song Chains.
+- `load_preset` — Recall a saved pattern preset by name (`transition`, `apply_bpm`, `sync_hardware`).
+- `song_mode` — Start (`play`) or `stop` a saved multi-pattern Song Chain.
 
 ## Optional: Running a Local LLM Directly on the DJ PC
 

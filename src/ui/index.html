@@ -382,6 +382,11 @@
     <div class="card">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <div class="status" style="margin:0;">Active: <strong id="patName">-</strong> <span id="queuedInfo"></span></div>
+        <div class="row" style="gap:6px;">
+          <button class="mini" onclick="exportLibrary()" title="Download patterns, patch sheets & songs JSON">⬇ Export</button>
+          <button class="mini" onclick="document.getElementById('importLibFile').click()" title="Import patterns & songs JSON (merges by name)">⬆ Import</button>
+          <input id="importLibFile" type="file" accept=".json,application/json" hidden onchange="importLibraryFile(this)" />
+        </div>
       </div>
       <div class="row" style="gap:6px;margin-bottom:8px;">
         <input id="saveName" type="text" placeholder="Save pattern name..." style="flex:1;min-width:130px;" />

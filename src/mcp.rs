@@ -1,8 +1,9 @@
-use crate::drumbrute::{Pattern, PatternMode, TimeDivision, TransitionMode, VOICES};
+use crate::drumbrute::{Pattern, PatternMode, PatternStore, TimeDivision, TransitionMode, VOICES};
 use crate::sequencer::SequencerHandle;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Debug, Deserialize)]
@@ -55,7 +56,11 @@ impl JsonRpcResponse {
     }
 }
 
-pub fn handle_rpc(seq: &SequencerHandle, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
+pub fn handle_rpc(
+    seq: &SequencerHandle,
+    patterns: &Arc<Mutex<PatternStore>>,
+    req: JsonRpcRequest,
+) -> Option<JsonRpcResponse> {
     // Notifications have no id and expect no response.
     if req.id.is_none() && req.method.starts_with("notifications/") {
         return None;
@@ -76,13 +81,18 @@ pub fn handle_rpc(seq: &SequencerHandle, req: JsonRpcRequest) -> Option<JsonRpcR
         ),
         "ping" => JsonRpcResponse::ok(id, json!({})),
         "tools/list" => JsonRpcResponse::ok(id, json!({ "tools": tool_definitions() })),
-        "tools/call" => handle_tool_call(seq, id, &req.params),
+        "tools/call" => handle_tool_call(seq, patterns, id, &req.params),
         _ => JsonRpcResponse::err(id, -32601, format!("method not found: {}", req.method)),
     };
     Some(resp)
 }
 
-fn handle_tool_call(seq: &SequencerHandle, id: Option<Value>, params: &Value) -> JsonRpcResponse {
+fn handle_tool_call(
+    seq: &SequencerHandle,
+    patterns: &Arc<Mutex<PatternStore>>,
+    id: Option<Value>,
+    params: &Value,
+) -> JsonRpcResponse {
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
@@ -102,6 +112,9 @@ fn handle_tool_call(seq: &SequencerHandle, id: Option<Value>, params: &Value) ->
         "queue_pattern" => exec_queue_pattern(seq, &args),
         "transport" => exec_transport(seq, &args),
         "mute_voices" => exec_mute_voices(seq, &args),
+        "list_library" => exec_list_library(patterns),
+        "load_preset" => exec_load_preset(seq, patterns, &args),
+        "song_mode" => exec_song_mode(seq, patterns, &args),
         _ => Err(format!("unknown tool: {name}")),
     };
 
@@ -224,6 +237,9 @@ fn exec_transport(seq: &SequencerHandle, args: &Value) -> Result<Value, String> 
             }
             seq.notify_state();
         }
+        "tap_tempo" => {
+            let _ = seq.tap_tempo();
+        }
         other => return Err(format!("unknown transport action: {other}")),
     }
 
@@ -261,6 +277,120 @@ fn exec_mute_voices(seq: &SequencerHandle, args: &Value) -> Result<Value, String
     drop(st);
     seq.notify_state();
     Ok(json!({ "state": seq.snapshot() }))
+}
+
+fn exec_list_library(patterns: &Arc<Mutex<PatternStore>>) -> Result<Value, String> {
+    let store = patterns.lock().unwrap();
+    let saved_patterns: Vec<Value> = store
+        .list()
+        .into_iter()
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "bpm": p.bpm,
+                "steps": p.steps,
+                "bank": p.bank,
+                "slot": p.slot
+            })
+        })
+        .collect();
+    let saved_songs: Vec<Value> = store
+        .list_songs()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "loop_song": s.loop_song,
+                "steps": s.steps.len()
+            })
+        })
+        .collect();
+    Ok(json!({
+        "patterns": saved_patterns,
+        "songs": saved_songs
+    }))
+}
+
+fn exec_load_preset(
+    seq: &SequencerHandle,
+    patterns: &Arc<Mutex<PatternStore>>,
+    args: &Value,
+) -> Result<Value, String> {
+    let name = args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing required 'name'".to_string())?;
+    let transition: TransitionMode = args
+        .get("transition")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| format!("invalid 'transition': {e}"))?
+        .unwrap_or(TransitionMode::NextBar);
+    let apply_bpm = args
+        .get("apply_bpm")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let sync_hardware = args
+        .get("sync_hardware")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let saved = patterns
+        .lock()
+        .unwrap()
+        .get(name)
+        .cloned()
+        .ok_or_else(|| format!("pattern '{name}' not found"))?;
+    let pattern = saved.to_pattern()?;
+    if apply_bpm && let Some(bpm) = saved.bpm {
+        seq.set_bpm(bpm);
+    }
+    if sync_hardware && let (Some(bank), Some(slot)) = (saved.bank, saved.slot) {
+        let _ = seq.send_hardware_program(bank, slot);
+    }
+    {
+        let mut st = seq.state.lock().unwrap();
+        st.queue_pattern(pattern, PatternMode::Replace, transition);
+        st.push_midi_log("MCP", format!("Load '{}' ({transition:?})", saved.name));
+    }
+    seq.notify_state();
+    Ok(json!({
+        "status": "loaded",
+        "name": saved.name,
+        "transition": transition,
+        "state": seq.snapshot()
+    }))
+}
+
+fn exec_song_mode(
+    seq: &SequencerHandle,
+    patterns: &Arc<Mutex<PatternStore>>,
+    args: &Value,
+) -> Result<Value, String> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing 'action'".to_string())?;
+    match action {
+        "play" => {
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'name' for song play".to_string())?;
+            let store = patterns.lock().unwrap();
+            let song = store
+                .get_song(name)
+                .cloned()
+                .ok_or_else(|| format!("song '{name}' not found"))?;
+            seq.start_song(&song, &store)?;
+            Ok(json!({ "status": "playing_song", "name": song.name, "state": seq.snapshot() }))
+        }
+        "stop" => {
+            seq.stop_song();
+            Ok(json!({ "status": "stopped_song", "state": seq.snapshot() }))
+        }
+        other => Err(format!("unknown song_mode action: {other}")),
+    }
 }
 
 pub fn tool_definitions() -> Value {
@@ -314,11 +444,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "transport",
-            "description": "Control sequencer playback, pause/continue, BPM, phase nudge (for beatmatching), or revert to the previous pattern.",
+            "description": "Control sequencer playback, pause/continue, BPM, tap tempo, phase nudge (for beatmatching), or revert to the previous pattern.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["play", "pause", "stop", "set_bpm", "nudge_ms", "revert"] },
+                    "action": { "type": "string", "enum": ["play", "pause", "stop", "set_bpm", "nudge_ms", "revert", "tap_tempo"] },
                     "bpm": { "type": "number" },
                     "delta_ms": { "type": "integer" }
                 },
@@ -339,12 +469,53 @@ pub fn tool_definitions() -> Value {
                     "clear_solo": { "type": "boolean" }
                 }
             }
+        },
+        {
+            "name": "list_library",
+            "description": "List all saved DrumBrute pattern presets and Song Chains in the library.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "load_preset",
+            "description": "Load a saved pattern preset by name from the library with optional bar-quantized transition, BPM recall, and hardware Bank/Pattern Program Change sync.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "transition": {
+                        "type": "string",
+                        "enum": ["immediate", "next_bar", "fill_1bar", "morph_4bars"],
+                        "default": "next_bar"
+                    },
+                    "apply_bpm": { "type": "boolean", "default": false },
+                    "sync_hardware": { "type": "boolean", "default": false }
+                },
+                "required": ["name"]
+            }
+        },
+        {
+            "name": "song_mode",
+            "description": "Start or stop a saved multi-pattern Song Chain.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["play", "stop"] },
+                    "name": { "type": "string", "description": "Song name (required when action='play')" }
+                },
+                "required": ["action"]
+            }
         }
     ])
 }
 
 /// Run MCP JSON-RPC 2.0 over stdin/stdout (for local desktop MCP clients).
-pub async fn run_stdio_loop(seq: SequencerHandle) -> Result<(), String> {
+pub async fn run_stdio_loop(
+    seq: SequencerHandle,
+    patterns: Arc<Mutex<PatternStore>>,
+) -> Result<(), String> {
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
@@ -364,7 +535,7 @@ pub async fn run_stdio_loop(seq: SequencerHandle) -> Result<(), String> {
                 continue;
             }
         };
-        if let Some(resp) = handle_rpc(&seq, req) {
+        if let Some(resp) = handle_rpc(&seq, &patterns, req) {
             let out = serde_json::to_string(&resp).unwrap() + "\n";
             stdout.write_all(out.as_bytes()).await.map_err(|e| e.to_string())?;
             stdout.flush().await.map_err(|e| e.to_string())?;
@@ -376,7 +547,7 @@ pub async fn run_stdio_loop(seq: SequencerHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drumbrute::DrumMap;
+    use crate::drumbrute::{DrumMap, SavedPattern, Song, SongStep};
     use crate::midi::DryRunMidiSink;
     use std::sync::Arc;
 
@@ -384,6 +555,7 @@ mod tests {
     fn mcp_tools_list_and_queue_pattern_roundtrip() {
         let sink = Arc::new(DryRunMidiSink::new(false));
         let seq = SequencerHandle::new(126.0, DrumMap::default(), sink, false);
+        let patterns = Arc::new(Mutex::new(PatternStore::in_memory()));
 
         let list_req = JsonRpcRequest {
             jsonrpc: Some("2.0".into()),
@@ -391,9 +563,9 @@ mod tests {
             method: "tools/list".into(),
             params: json!({}),
         };
-        let list_resp = handle_rpc(&seq, list_req).unwrap();
+        let list_resp = handle_rpc(&seq, &patterns, list_req).unwrap();
         let tools = list_resp.result.unwrap()["tools"].as_array().unwrap().len();
-        assert_eq!(tools, 4);
+        assert_eq!(tools, 7);
 
         let call_req = JsonRpcRequest {
             jsonrpc: Some("2.0".into()),
@@ -415,7 +587,7 @@ mod tests {
                 }
             }),
         };
-        let call_resp = handle_rpc(&seq, call_req).unwrap();
+        let call_resp = handle_rpc(&seq, &patterns, call_req).unwrap();
         assert_eq!(call_resp.result.unwrap()["isError"], false);
         let snap = seq.snapshot();
         assert_eq!(snap.pattern_name, "berlin_dub");
@@ -434,9 +606,115 @@ mod tests {
             }),
         };
         assert_eq!(
-            handle_rpc(&seq, solo_req).unwrap().result.unwrap()["isError"],
+            handle_rpc(&seq, &patterns, solo_req).unwrap().result.unwrap()["isError"],
             false
         );
         assert_eq!(seq.snapshot().soloed_voices, vec!["kick1".to_string()]);
+    }
+
+    #[test]
+    fn mcp_library_preset_and_song_recall_work() {
+        let sink = Arc::new(DryRunMidiSink::new(false));
+        let seq = SequencerHandle::new(120.0, DrumMap::default(), sink, false);
+        let patterns = Arc::new(Mutex::new(PatternStore::in_memory()));
+
+        {
+            let mut store = patterns.lock().unwrap();
+            let mut voices = BTreeMap::new();
+            voices.insert("kick1".to_string(), "X...X...X...X...".to_string());
+            store.upsert(SavedPattern {
+                name: "club_four".to_string(),
+                steps: 16,
+                voices,
+                bpm: Some(134.0),
+                bank: Some(0),
+                slot: Some(1),
+                swing: 50,
+                randomness: 0,
+                time_division: TimeDivision::Sixteenth,
+                polyrhythm: false,
+                voice_lengths: BTreeMap::new(),
+                voice_swing: BTreeMap::new(),
+                voice_randomness: BTreeMap::new(),
+                patch_sheet: BTreeMap::new(),
+            }).unwrap();
+            store.upsert_song(Song {
+                name: "opener".to_string(),
+                loop_song: true,
+                steps: vec![SongStep {
+                    pattern: "club_four".to_string(),
+                    bars: 2,
+                }],
+            }).unwrap();
+        }
+
+        let lib_resp = handle_rpc(
+            &seq,
+            &patterns,
+            JsonRpcRequest {
+                jsonrpc: Some("2.0".into()),
+                id: Some(json!(10)),
+                method: "tools/call".into(),
+                params: json!({ "name": "list_library", "arguments": {} }),
+            },
+        )
+        .unwrap();
+        assert_eq!(lib_resp.result.as_ref().unwrap()["isError"], false);
+
+        let load_resp = handle_rpc(
+            &seq,
+            &patterns,
+            JsonRpcRequest {
+                jsonrpc: Some("2.0".into()),
+                id: Some(json!(11)),
+                method: "tools/call".into(),
+                params: json!({
+                    "name": "load_preset",
+                    "arguments": {
+                        "name": "club_four",
+                        "transition": "immediate",
+                        "apply_bpm": true
+                    }
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(load_resp.result.unwrap()["isError"], false);
+        assert_eq!(seq.snapshot().pattern_name, "club_four");
+        assert!((seq.snapshot().bpm - 134.0).abs() < 0.01);
+
+        let song_play = handle_rpc(
+            &seq,
+            &patterns,
+            JsonRpcRequest {
+                jsonrpc: Some("2.0".into()),
+                id: Some(json!(12)),
+                method: "tools/call".into(),
+                params: json!({
+                    "name": "song_mode",
+                    "arguments": { "action": "play", "name": "opener" }
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(song_play.result.unwrap()["isError"], false);
+        assert!(seq.snapshot().active_song.is_some());
+
+        let song_stop = handle_rpc(
+            &seq,
+            &patterns,
+            JsonRpcRequest {
+                jsonrpc: Some("2.0".into()),
+                id: Some(json!(13)),
+                method: "tools/call".into(),
+                params: json!({
+                    "name": "song_mode",
+                    "arguments": { "action": "stop" }
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(song_stop.result.unwrap()["isError"], false);
+        assert!(seq.snapshot().active_song.is_none());
     }
 }
