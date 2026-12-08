@@ -2,6 +2,7 @@
 name = "drumbrute-mcp"
 version = "1.0.0"
 edition = "2024"
+license = "GPL-2.0-or-later"
 description = "Real-time Arturia DrumBrute sequencer, MCP server, and DJ web controller"
 
 [dependencies]

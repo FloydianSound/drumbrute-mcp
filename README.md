@@ -70,3 +70,9 @@ By default, point `--llm-url` at your workstation over Ethernet (zero Python or 
 2. Plug the DrumBrute into the DJ PC via USB (or USB-MIDI adapter) and verify with `drumbrute-mcp.exe --list-ports`.
 3. Launch `drumbrute-mcp.exe --clock-source link --send-clock --llm-url http://<workstation-ip>:11434/v1/chat/completions --llm-model gemma4:e4b --osc-target 127.0.0.1:7000`.
 4. Open `http://<dj-pc-ip>:8765/` on your phone/tablet or connect your MCP client to `http://<dj-pc-ip>:8765/mcp`.
+
+## License & Trademark Disclaimer
+
+Licensed under **GNU GPL-2.0-or-later** (see [LICENSE](LICENSE)), required by the bundled Ableton Link dependency (`rusty_link`).
+
+*Unofficial community tool — not affiliated with or endorsed by Arturia. Arturia® and DrumBrute® are trademarks of Arturia.*
