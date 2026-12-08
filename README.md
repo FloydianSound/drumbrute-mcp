@@ -76,3 +76,7 @@ By default, point `--llm-url` at your workstation over Ethernet (zero Python or 
 Licensed under **GNU GPL-2.0-or-later** (see [LICENSE](LICENSE)), required by the bundled Ableton Link dependency (`rusty_link`).
 
 *Unofficial community tool — not affiliated with or endorsed by Arturia. Arturia® and DrumBrute® are trademarks of Arturia.*
+
+## Support
+
+If `drumbrute-mcp` saved you from hunting down MIDI Control Center or leveled up your live set, tips are always appreciated via [PayPal (`djfloydiansound@gmail.com`)](https://www.paypal.com/donate/?business=djfloydiansound%40gmail.com&no_recurring=0&currency_code=CAD).
